@@ -29,7 +29,7 @@ export default function App() {
   if (!ready) return <p className="center">Loading…</p>;
   if (!user) return <Auth onAuth={(t, u) => { tok.set(t); workspace.set(u.workspace?.id); setUser(u); }} />;
 
-  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['follow', 'Follow-ups'], ['agency', 'Agency'], ['price', 'Pricing']];
+  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['queue', 'Outreach queue'], ['follow', 'Follow-ups'], ['agency', 'Agency'], ['price', 'Pricing']];
   const logout = () => { tok.set(null); workspace.set(null); setUser(null); setWorkspaces([]); };
   const refreshUser = () => api('/me').then(setUser);
   const switchWorkspace = async id => { workspace.set(id); const u = await api('/me'); setUser(u); setView('dash'); };
@@ -46,6 +46,7 @@ export default function App() {
       <main>
         {view === 'dash' && <Dashboard key={user.workspace?.id} user={user} setUser={setUser} go={setView} />}
         {view === 'leads' && <Leads key={user.workspace?.id} user={user} go={setView} />}
+        {view === 'queue' && <OutreachQueue key={user.workspace?.id} />}
         {view === 'follow' && <FollowUps key={user.workspace?.id} />}
         {view === 'agency' && <Agency key={user.workspace?.id} user={user} workspaces={workspaces} reload={() => api('/workspaces').then(setWorkspaces)} switchWorkspace={switchWorkspace} />}
         {view === 'price' && <Pricing user={user} refresh={refreshUser} />}
@@ -180,7 +181,7 @@ function Leads({ user, go }) {
     try {
       if (file.size > 1024 * 1024) throw new Error('CSV must be 1 MB or smaller.');
       const d = await api('/leads/bulk', { method: 'POST', body: { leads: parseCsv(await file.text()) } });
-      setMsg(`Imported ${d.imported}${d.skipped ? `, skipped ${d.skipped} (plan limit or missing name)` : ''}.`);
+      setMsg(`Imported ${d.imported}, created ${d.queued || 0} personalised outreach drafts${d.skipped ? `, skipped ${d.skipped} (plan limit or missing name)` : ''}. Review them in Outreach queue.`);
       load();
     } catch (err) { fail(err); } finally { e.target.value = ''; }
   };
@@ -218,7 +219,7 @@ function Leads({ user, go }) {
                 <td><select value={l.status} onChange={e => upd(l.id, { status: e.target.value })}>{STATUSES.map(s => <option key={s}>{s}</option>)}</select></td>
                 <td>{money(l.value)}</td><td>{l.score}</td>
                 <td className={l.stale ? 'late' : ''}>{l.days_silent}d ago</td>
-                <td><button onClick={() => edit(l)}>Edit</button> <button onClick={() => del(l.id)}>Delete</button></td>
+                <td><button onClick={() => edit(l)}>Edit</button> <button onClick={() => api(`/leads/${l.id}/replied`, { method: 'POST' }).then(load).catch(fail)}>Mark replied</button> <button onClick={() => { if (confirm('Stop all future outreach to this lead?')) api(`/leads/${l.id}/opt-out`, { method: 'POST' }).then(load).catch(fail); }}>Opt out</button> <button onClick={() => del(l.id)}>Delete</button></td>
               </tr>
             ))}
             {!leads.length && <tr><td colSpan="6" className="mut">No leads yet.</td></tr>}
@@ -227,6 +228,48 @@ function Leads({ user, go }) {
       </div>
     </>
   );
+}
+
+function OutreachQueue() {
+  const [items, setItems] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [edits, setEdits] = useState({});
+  const load = () => api('/outreach').then(setItems).catch(e => setError(e.message));
+  useEffect(() => { load(); }, []);
+  const save = async d => {
+    const edit = edits[d.id] || {};
+    setBusy(String(d.id)); setError('');
+    try { await api(`/outreach/${d.id}`, { method: 'PATCH', body: { body: edit.body ?? d.body, subject: edit.subject ?? d.subject } }); await load(); }
+    catch (e) { setError(e.message); } finally { setBusy(''); }
+  };
+  const send = async id => {
+    setBusy(String(id)); setError('');
+    try { await api(`/outreach/${id}/send`, { method: 'POST' }); await load(); }
+    catch (e) { setError(e.message); } finally { setBusy(''); }
+  };
+  const schedule = async id => {
+    const value = prompt('Schedule for (local date/time), e.g. 2026-12-02T10:00');
+    if (!value) return;
+    setBusy(String(id)); setError('');
+    try { await api(`/outreach/${id}/schedule`, { method: 'POST', body: { scheduled_at: new Date(value).toISOString() } }); await load(); }
+    catch (e) { setError(e.message); } finally { setBusy(''); }
+  };
+  if (!items) return <p>{error || 'Loading outreach drafts…'}</p>;
+  const visible = items.filter(x => ['draft','failed','scheduled'].includes(x.status));
+  return <>
+    <h2>Outreach queue</h2>
+    <p className="mut">New CSV imports are analysed and personalised drafts are queued here. Review each draft before sending or scheduling.</p>
+    {visible.map(d => <div className="card" key={d.id} style={{ marginBottom: 12 }}>
+      <div className="row"><div><b>{d.lead_name}</b> <span className="tag">{d.channel}</span> <span className="tag">{d.status}</span><div className="mut small">{d.recipient} · {money(d.lead_value)}</div></div></div>
+      {d.subject && <><label>Subject</label><input value={edits[d.id]?.subject ?? d.subject} onChange={e => setEdits(v => ({...v,[d.id]:{...v[d.id],subject:e.target.value}}))} /></>}
+      <label>Message</label><textarea rows="6" value={edits[d.id]?.body ?? d.body} onChange={e => setEdits(v => ({...v,[d.id]:{...v[d.id],body:e.target.value}}))} />
+      {d.error && <p className="late">{d.error}</p>}
+      {d.status !== 'scheduled' && <p><button disabled={!!busy} onClick={() => save(d)}>Save edits</button>{' '}<button className="p" disabled={!!busy} onClick={() => send(d.id)}>{busy === String(d.id) ? 'Sending…' : 'Approve & send now'}</button>{' '}<button disabled={!!busy} onClick={() => schedule(d.id)}>Schedule send</button></p>}
+    </div>)}
+    {!visible.length && <div className="card mut">No drafts waiting for review.</div>}
+    {error && <p className="late">{error}</p>}
+  </>;
 }
 
 function FollowUps() {

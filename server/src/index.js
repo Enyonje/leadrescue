@@ -276,6 +276,74 @@ app.post('/api/leads/:id/send', auth, wrap(async (req, res) => {
     return bad(res, e.message, 502);
   }
 }));
+app.get('/api/outreach', auth, wrap(async (req, res) => {
+  const { rows } = await q(`SELECT d.*,l.name AS lead_name,l.value AS lead_value,l.status AS lead_status,l.opted_out,l.replied_at
+    FROM outreach_drafts d JOIN leads l ON l.id=d.lead_id WHERE d.workspace_id=$1
+    ORDER BY CASE d.status WHEN 'draft' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END,d.created_at DESC LIMIT 300`, [req.workspaceId]);
+  res.json(rows);
+}));
+app.patch('/api/outreach/:id', auth, wrap(async (req,res) => {
+  const body = String(req.body?.body || '').trim().slice(0,10000);
+  const subject = String(req.body?.subject || '').trim().slice(0,180) || null;
+  if (!body) return bad(res,'Message body is required.');
+  const updated = await q(`UPDATE outreach_drafts SET body=$1,subject=$2,updated_at=now()
+    WHERE id=$3 AND workspace_id=$4 AND status IN ('draft','failed') RETURNING id`,[body,subject,req.params.id,req.workspaceId]);
+  if (!updated.rowCount) return bad(res,'Draft cannot be edited in its current state.',409);
+  res.json({ok:true});
+}));
+app.post('/api/outreach/:id/send', auth, wrap(async (req, res) => {
+  const claimed = await q(`UPDATE outreach_drafts SET status='processing',error=NULL,updated_at=now()
+    WHERE id=$1 AND workspace_id=$2 AND status IN ('draft','failed') RETURNING *`, [req.params.id, req.workspaceId]);
+  const draft = claimed.rows[0]; if (!draft) return bad(res, 'Draft is not available to send.', 409);
+  const leadResult = await q('SELECT * FROM leads WHERE id=$1 AND workspace_id=$2', [draft.lead_id, req.workspaceId]);
+  const lead = leadResult.rows[0];
+  if (!lead || lead.opted_out || lead.replied_at || ['won','lost'].includes(lead.status)) {
+    await q("UPDATE outreach_drafts SET status='cancelled',error='Lead is no longer eligible for outreach',updated_at=now() WHERE id=$1", [draft.id]);
+    return bad(res, 'Lead has replied, opted out, or is no longer eligible.', 409);
+  }
+  try {
+    const result = draft.channel === 'email'
+      ? await sendMail(draft.recipient, draft.subject || 'Following up', `<div style="white-space:pre-wrap">${draft.body.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</div>`, draft.body)
+      : await sendWhatsApp(draft.recipient, draft.body);
+    await q(`INSERT INTO message_logs(workspace_id,lead_id,user_id,channel,recipient,subject,body,provider_id,status)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,'sent')`, [draft.workspace_id,draft.lead_id,draft.user_id,draft.channel,draft.recipient,draft.subject,draft.body,result.id || null]);
+    await q("UPDATE leads SET last_contact=CURRENT_DATE,followed=true,next_followup=NULL,status=CASE WHEN status='new' THEN 'contacted' ELSE status END WHERE id=$1", [draft.lead_id]);
+    await q("UPDATE outreach_drafts SET status='sent',error=NULL,updated_at=now() WHERE id=$1", [draft.id]);
+    res.json({ok:true,provider:result.provider,message_id:result.id || null});
+  } catch (e) {
+    await q("UPDATE outreach_drafts SET status='failed',error=$2,updated_at=now() WHERE id=$1", [draft.id,String(e.message).slice(0,1000)]);
+    await q(`INSERT INTO message_logs(workspace_id,lead_id,user_id,channel,recipient,subject,body,status,error)
+      VALUES($1,$2,$3,$4,$5,$6,$7,'failed',$8)`, [draft.workspace_id,draft.lead_id,draft.user_id,draft.channel,draft.recipient,draft.subject,draft.body,e.message]).catch(()=>{});
+    return bad(res,e.message,502);
+  }
+}));
+app.post('/api/outreach/:id/schedule', auth, wrap(async (req, res) => {
+  const date = new Date(req.body?.scheduled_at);
+  if (Number.isNaN(date.getTime()) || date.getTime() < Date.now()+60000) return bad(res,'Choose a future send time at least one minute from now.');
+  const result = await q(`UPDATE outreach_drafts d SET status='scheduled',updated_at=now()
+    FROM leads l WHERE d.id=$1 AND d.workspace_id=$2 AND d.status='draft' AND l.id=d.lead_id
+    AND l.workspace_id=d.workspace_id AND l.opted_out=false AND l.replied_at IS NULL AND l.status NOT IN ('won','lost') RETURNING d.*`, [req.params.id,req.workspaceId]);
+  const draft = result.rows[0]; if (!draft) return bad(res,'Draft is not available or lead is no longer eligible.',409);
+  const job = await q(`INSERT INTO scheduled_messages(workspace_id,lead_id,user_id,channel,recipient,subject,body,scheduled_at,draft_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,scheduled_at,status`, [draft.workspace_id,draft.lead_id,draft.user_id,draft.channel,draft.recipient,draft.subject,draft.body,date.toISOString(),draft.id]);
+  await q('UPDATE leads SET next_followup=$1 WHERE id=$2 AND workspace_id=$3',[date.toISOString().slice(0,10),draft.lead_id,draft.workspace_id]);
+  res.status(201).json(job.rows[0]);
+}));
+app.post('/api/leads/:id/replied', auth, wrap(async (req,res) => {
+  const updated = await q('UPDATE leads SET replied_at=now(),followed=true,next_followup=NULL WHERE id=$1 AND workspace_id=$2 RETURNING id',[req.params.id,req.workspaceId]);
+  if (!updated.rowCount) return bad(res,'Lead not found',404);
+  await q("UPDATE scheduled_messages SET status='cancelled',error='Cancelled because the lead replied' WHERE lead_id=$1 AND workspace_id=$2 AND status='pending'",[req.params.id,req.workspaceId]);
+  await q("UPDATE outreach_drafts SET status='cancelled',error='Cancelled because the lead replied',updated_at=now() WHERE lead_id=$1 AND workspace_id=$2 AND status IN ('draft','scheduled')",[req.params.id,req.workspaceId]);
+  res.json({ok:true});
+}));
+app.post('/api/leads/:id/opt-out', auth, wrap(async (req,res) => {
+  const updated = await q('UPDATE leads SET opted_out=true,next_followup=NULL WHERE id=$1 AND workspace_id=$2 RETURNING id',[req.params.id,req.workspaceId]);
+  if (!updated.rowCount) return bad(res,'Lead not found',404);
+  await q("UPDATE scheduled_messages SET status='cancelled',error='Cancelled because the lead opted out' WHERE lead_id=$1 AND workspace_id=$2 AND status='pending'",[req.params.id,req.workspaceId]);
+  await q("UPDATE outreach_drafts SET status='cancelled',error='Cancelled because the lead opted out',updated_at=now() WHERE lead_id=$1 AND workspace_id=$2 AND status IN ('draft','scheduled')",[req.params.id,req.workspaceId]);
+  res.json({ok:true});
+}));
+
 app.get('/api/messages', auth, wrap(async (req, res) => { const { rows } = await q('SELECT id,lead_id,channel,recipient,subject,status,error,created_at FROM message_logs WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 100', [req.workspaceId]); res.json(rows); }));
 app.post('/api/leads/:id/schedule', auth, wrap(async (req, res) => {
   const { rows } = await q('SELECT * FROM leads WHERE id=$1 AND workspace_id=$2', [req.params.id, req.workspaceId]); const lead = rows[0]; if (!lead) return bad(res, 'Lead not found', 404);
@@ -289,7 +357,7 @@ app.post('/api/leads/:id/schedule', auth, wrap(async (req, res) => {
   await q('UPDATE leads SET next_followup=$1 WHERE id=$2 AND workspace_id=$3', [date.toISOString().slice(0, 10), lead.id, req.workspaceId]); res.status(201).json(created[0]);
 }));
 app.get('/api/scheduled', auth, wrap(async (req, res) => { const { rows } = await q(`SELECT sm.id,sm.lead_id,l.name,sm.channel,sm.recipient,sm.subject,sm.scheduled_at,sm.status,sm.error FROM scheduled_messages sm JOIN leads l ON l.id=sm.lead_id WHERE sm.workspace_id=$1 ORDER BY sm.scheduled_at DESC LIMIT 100`, [req.workspaceId]); res.json(rows); }));
-app.delete('/api/scheduled/:id', auth, wrap(async (req, res) => { const { rowCount } = await q("UPDATE scheduled_messages SET status='cancelled' WHERE id=$1 AND workspace_id=$2 AND status='pending'", [req.params.id, req.workspaceId]); if (!rowCount) return bad(res, 'Pending scheduled message not found', 404); res.json({ ok: true }); }));
+app.delete('/api/scheduled/:id', auth, wrap(async (req, res) => { const { rows } = await q("UPDATE scheduled_messages SET status='cancelled' WHERE id=$1 AND workspace_id=$2 AND status='pending' RETURNING draft_id", [req.params.id, req.workspaceId]); if (!rows.length) return bad(res, 'Pending scheduled message not found', 404); if (rows[0].draft_id) await q("UPDATE outreach_drafts SET status='draft',error=NULL,updated_at=now() WHERE id=$1 AND workspace_id=$2",[rows[0].draft_id,req.workspaceId]); res.json({ ok: true }); }));
 
 // ---- Paddle hosted subscription checkout ----
 app.post('/api/billing/checkout', auth, wrap(async (req, res) => {
@@ -375,8 +443,28 @@ app.post('/api/leads/bulk', auth, wrap(async (req, res) => {
   const items = Array.isArray(req.body?.leads) ? req.body.leads.slice(0, 500) : [];
   const room = PLAN_LIMITS[req.workspace.plan] - (await count(req.workspaceId));
   const rows = items.map(clean).filter(c => c.name).slice(0, Math.max(0, room));
-  for (const c of rows) await q(INS, vals(req.user.id, req.workspaceId, c));
-  res.json({ imported: rows.length, skipped: items.length - rows.length });
+  const imported = [];
+  for (const c of rows) {
+    const inserted = await q(`${INS} RETURNING *`, vals(req.user.id, req.workspaceId, c));
+    imported.push(inserted.rows[0]);
+  }
+  let queued = 0;
+  for (const lead of imported) {
+    if (lead.opted_out || lead.replied_at || ['won', 'lost'].includes(lead.status)) continue;
+    const contact = String(lead.contact || '').trim();
+    const channel = /^\S+@\S+\.\S+$/.test(contact) ? 'email' : (contact.replace(/\D/g, '').length >= 8 ? 'whatsapp' : null);
+    if (!channel) continue;
+    const draft = await aiMessage(lead, req.workspace.name || req.user.biz, channel);
+    let subject = null, body = draft.text;
+    if (channel === 'email' && body.startsWith('Subject: ')) {
+      const lines = body.split('\n'); subject = lines.shift().slice(9).trim(); body = lines.join('\n').trim();
+    }
+    const saved = await q(`INSERT INTO outreach_drafts(workspace_id,lead_id,user_id,channel,recipient,subject,body)
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,lead_id,channel) DO NOTHING RETURNING id`,
+      [req.workspaceId, lead.id, req.user.id, channel, contact, subject, body]);
+    queued += saved.rowCount;
+  }
+  res.json({ imported: imported.length, skipped: items.length - imported.length, queued });
 }));
 
 app.patch('/api/leads/:id', auth, wrap(async (req, res) => {
@@ -446,6 +534,13 @@ async function deliverScheduled() {
       if (!job) break;
 
       try {
+        const eligibility = await q(`SELECT opted_out,replied_at,status FROM leads WHERE id=$1 AND workspace_id=$2`, [job.lead_id,job.workspace_id]);
+        const leadState = eligibility.rows[0];
+        if (!leadState || leadState.opted_out || leadState.replied_at || ['won','lost'].includes(leadState.status)) {
+          await q("UPDATE scheduled_messages SET status='cancelled',error='Lead is no longer eligible for outreach' WHERE id=$1",[job.id]);
+          if (job.draft_id) await q("UPDATE outreach_drafts SET status='cancelled',error='Lead is no longer eligible for outreach',updated_at=now() WHERE id=$1",[job.draft_id]);
+          continue;
+        }
         let result;
         if (job.channel === 'email') {
           result = await sendMail(
@@ -474,9 +569,15 @@ async function deliverScheduled() {
            WHERE id = $1`,
           [job.lead_id]
         ));
+        if (job.draft_id) await withDbRetry(() => q("UPDATE outreach_drafts SET status='sent',error=NULL,updated_at=now() WHERE id=$1",[job.draft_id]));
       } catch (e) {
         const errMsg = String(e.message).slice(0, 1000);
-        await q("UPDATE scheduled_messages SET status = 'failed', error = $2 WHERE id = $1", [job.id, errMsg]).catch(() => { });
+        const retry = Number(job.attempts || 1) < 4;
+        await q(retry
+          ? `UPDATE scheduled_messages SET status='pending',scheduled_at=now()+($2::text || ' seconds')::interval,error=$3 WHERE id=$1`
+          : `UPDATE scheduled_messages SET status='failed',error=$2 WHERE id=$1`,
+          retry ? [job.id, String(Math.min(3600, 60 * (2 ** (Number(job.attempts || 1) - 1)))), errMsg] : [job.id, errMsg]).catch(() => { });
+        if (!retry && job.draft_id) await q("UPDATE outreach_drafts SET status='failed',error=$2,updated_at=now() WHERE id=$1",[job.draft_id,errMsg]).catch(()=>{});
         await q(
           `INSERT INTO message_logs(workspace_id,lead_id,user_id,channel,recipient,subject,body,status,error)
            VALUES($1,$2,$3,$4,$5,$6,$7,'failed',$8)`,

@@ -54,6 +54,8 @@ export async function migrate() {
       joined_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,user_id)
     );
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS workspace_id INT REFERENCES workspaces(id) ON DELETE CASCADE;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS opted_out BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ;
     CREATE TABLE IF NOT EXISTS workspace_invites (
       id SERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
       email TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin','member')),
@@ -73,9 +75,20 @@ export async function migrate() {
       channel TEXT NOT NULL CHECK (channel IN ('email','whatsapp')), recipient TEXT NOT NULL, subject TEXT,
       body TEXT NOT NULL, scheduled_at TIMESTAMPTZ NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending','processing','sent','failed','cancelled')),
-      attempts INT NOT NULL DEFAULT 0, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), sent_at TIMESTAMPTZ
+      attempts INT NOT NULL DEFAULT 0, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), sent_at TIMESTAMPTZ,
+      draft_id BIGINT
     );
+    ALTER TABLE scheduled_messages ADD COLUMN IF NOT EXISTS draft_id BIGINT;
     CREATE INDEX IF NOT EXISTS scheduled_messages_due_idx ON scheduled_messages(status,scheduled_at);
+    CREATE TABLE IF NOT EXISTS outreach_drafts (
+      id BIGSERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      lead_id INT NOT NULL REFERENCES leads(id) ON DELETE CASCADE, user_id INT REFERENCES users(id) ON DELETE SET NULL,
+      channel TEXT NOT NULL CHECK (channel IN ('email','whatsapp')), recipient TEXT NOT NULL, subject TEXT, body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','processing','scheduled','sent','failed','cancelled')),
+      error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(workspace_id,lead_id,channel)
+    );
+    CREATE INDEX IF NOT EXISTS outreach_drafts_workspace_idx ON outreach_drafts(workspace_id,status,created_at DESC);
     CREATE TABLE IF NOT EXISTS billing_events (
       id SERIAL PRIMARY KEY, provider_event_id TEXT UNIQUE NOT NULL, event_name TEXT NOT NULL,
       user_id INT REFERENCES users(id) ON DELETE SET NULL, workspace_id INT REFERENCES workspaces(id) ON DELETE SET NULL,
