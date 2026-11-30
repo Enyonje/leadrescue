@@ -1,34 +1,117 @@
-// Server-rendered, crawlable marketing pages: / , /for/:industry , /sitemap.xml , /robots.txt
-const SITE = () => (process.env.SITE_URL || 'http://localhost:4000').replace(/\/$/, '');
+// Server-rendered, crawlable marketing pages: /, /for/:industry, /sitemap.xml, /robots.txt
+const SITE = () => (process.env.SITE_URL || process.env.APP_URL || 'http://localhost:4000').replace(/\/$/, '');
 
 const INDUSTRIES = {
-  'real-estate': { name: 'Real estate agencies', h1: 'Stop losing property enquiries to slow follow-up', intro: 'Buyers message several agents at once. The one who replies first, and keeps following up, usually wins the listing or the sale.', pains: ['Portal and website enquiries that sit unanswered over the weekend', 'Viewings that never get a next-step message', 'No view of how much commission is stuck in cold leads'] },
-  ecommerce: { name: 'E-commerce stores', h1: 'Win back the shoppers who asked questions but never bought', intro: 'Pre-sale questions, bulk-order requests and quote enquiries are high-intent. A quick, personal follow-up often turns them into orders.', pains: ['Bulk and wholesale enquiries that never get a quote', 'Customers who asked about shipping or sizing and vanished', 'WhatsApp and email threads nobody owns'] },
-  'marketing-agencies': { name: 'Digital marketing agencies', h1: 'Turn proposals that went quiet into signed clients', intro: 'Agencies send plenty of proposals and forget most follow-ups. Track every prospect and nudge them at the right moment.', pains: ['Proposals sent, then silence for weeks', 'Discovery calls with no written next step', 'No pipeline number to show the founder'] },
-  consultants: { name: 'Consultants', h1: 'Follow up like a pro without becoming a full-time salesperson', intro: 'Solo consultants lose work in the gap between a good first call and a signed engagement. Make follow-up a habit, not a chore.', pains: ['Great intro calls that never become proposals', 'Referrals you meant to reply to last month', 'Feast-or-famine months caused by an uneven pipeline'] },
-  'recruitment-agencies': { name: 'Recruitment agencies', h1: 'Keep every client and candidate conversation moving', intro: 'Placements depend on timing. Missed follow-ups mean missed vacancies and candidates who accept another offer.', pains: ['Client briefs that go cold before you submit candidates', 'Candidates left without updates', 'Business-development leads forgotten between placements'] },
-  freelancers: { name: 'Freelancers', h1: 'Get paid for the work you already earned the chance to win', intro: 'Every quote you send is a potential project. A friendly nudge a few days later is often all it takes.', pains: ['Quotes sent and never answered', 'Past clients you never check in with', 'No record of who you contacted and when'] },
-  'software-companies': { name: 'Small software companies', h1: 'Follow up on demos and trials before they go cold', intro: 'Early-stage teams run demos and trials without a system. Catch every interested prospect and send a relevant next step.', pains: ['Demo requests that drop off after the call', 'Trial users who never hear from a human', 'Founders chasing leads from memory'] },
+  'real-estate': {
+    name: 'Real estate agencies',
+    h1: 'Stop losing property enquiries to slow follow-up',
+    intro: 'Buyers message several agents at once. Consistent follow-up—by email or WhatsApp—wins the viewing, listing, or closing.',
+    pains: [
+      'Portal and website enquiries that sit unanswered over the weekend',
+      'Viewings that never get a clear next-step follow-up',
+      'No visibility into commission stuck in silent leads',
+    ],
+  },
+  ecommerce: {
+    name: 'E-commerce stores',
+    h1: 'Win back high-intent shoppers who asked questions and went quiet',
+    intro: 'Bulk quotes, sizing/shipping questions, and custom orders carry strong buying intent. Timely follow-ups turn stalled chats into paid orders.',
+    pains: [
+      'Bulk and wholesale enquiries waiting days for a reply',
+      'Shoppers who asked a question on WhatsApp or email and vanished',
+      'No easy way to spot high-value inquiries going cold',
+    ],
+  },
+  'marketing-agencies': {
+    name: 'Digital marketing agencies',
+    h1: 'Turn proposals that went quiet into signed retainers',
+    intro: 'Agencies send plenty of proposals and lose retainers in the silence afterward. Track every prospect, schedule nudges, and manage client workspaces.',
+    pains: [
+      'Proposals sent followed by weeks of silence',
+      'Discovery calls with no written next step',
+      'Clients blaming lead quality when follow-up slips',
+    ],
+  },
+  consultants: {
+    name: 'Consultants',
+    h1: 'Follow up consistently without becoming a full-time salesperson',
+    intro: 'Solo consultants lose engagements between a strong intro call and a signed statement of work. Keep warm leads moving without manual spreadsheets.',
+    pains: [
+      'Good intro calls that never turn into proposals',
+      'Warm referrals you meant to reply to last week',
+      'Uneven revenue months from unfollowed pipeline',
+    ],
+  },
+  'recruitment-agencies': {
+    name: 'Recruitment agencies',
+    h1: 'Keep every client and candidate conversation moving',
+    intro: 'Placements depend on speed and timing. Missed follow-ups cost open roles and let candidates accept competing offers.',
+    pains: [
+      'Hiring manager briefs going cold before candidate shortlists go out',
+      'Candidates left waiting without status updates',
+      'Business-development leads forgotten between placements',
+    ],
+  },
+  freelancers: {
+    name: 'Freelancers',
+    h1: 'Close more of the quotes you already spent hours writing',
+    intro: 'Every estimate you send is revenue waiting on a decision. A calm, helpful follow-up a few days later often closes the project.',
+    pains: [
+      'Quotes sent with no follow-up after day two',
+      'Past clients you never check in with for repeat work',
+      'No clear log of who you contacted and when',
+    ],
+  },
+  'software-companies': {
+    name: 'Small software companies',
+    h1: 'Follow up on demos and trials before prospects go cold',
+    intro: 'Lean SaaS teams run demos and trials without enterprise CRM bloat. Catch every interested lead and send timely next steps.',
+    pains: [
+      'Demo requests dropping off after the initial call',
+      'Trial signups who never get a helpful human check-in',
+      'Founders tracking warm leads from memory or scattered notes',
+    ],
+  },
 };
 
 const FAQ = [
-  ['What is LeadRescue AI?', 'LeadRescue AI is a lead follow-up tool. You add or import your leads, it shows who has gone cold and writes ready-to-send email and WhatsApp follow-ups.'],
-  ['Do I need to connect my CRM or inbox?', 'No. You can add leads manually, import a CSV or paste a conversation. Integrations are not required to get started.'],
-  ['Is there a free plan?', 'Yes. The free plan includes 10 leads and basic follow-ups. Paid plans start at $9 per month.'],
-  ['Can it send messages automatically?', 'Today it drafts messages for you to review and send by email or WhatsApp, so every message stays personal and under your control.'],
+  [
+    'What is LeadRescue AI?',
+    'LeadRescue AI is a lead follow-up and recovery workspace. You add or import leads, see which ones are going cold and how much revenue is at risk, and send or schedule personalized email and WhatsApp follow-ups.',
+  ],
+  [
+    'Do I need to connect a heavy CRM or inbox first?',
+    'No. You can add leads manually, import a CSV, or paste conversation notes to get started in minutes without complex setup.',
+  ],
+  [
+    'Is there a free plan?',
+    'Yes. The free plan includes up to 10 leads with no credit card required. Paid plans start at $9 per month as your lead and automation needs grow.',
+  ],
+  [
+    'Can I send immediately or schedule follow-ups?',
+    'Yes. You can review and edit AI-drafted email or WhatsApp messages to send right away, or schedule automatic delivery for a future time.',
+  ],
+];
+
+const PLANS = [
+  ['Free', 0, '10 leads · AI drafts & instant or manual sends'],
+  ['Starter', 9, '100 leads · scheduled email & WhatsApp sends'],
+  ['Growth', 19, '500 leads · AI follow-up drafts & queue'],
+  ['Business', 49, '2,000 leads · team invites & shared pipeline'],
+  ['Agency', 99, '20,000 leads · client workspaces & team roles'],
 ];
 
 const css = `*{box-sizing:border-box}body{margin:0;font:17px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#14181f;background:#fff}
-a{color:#0f766e}.w{max-width:960px;margin:0 auto;padding:0 20px}header{border-bottom:1px solid #e3e6ec}header .w{display:flex;justify-content:space-between;align-items:center;padding:14px 20px}
-.logo{font-weight:700;font-size:19px;text-decoration:none;color:#14181f}.logo span{color:#0f766e}nav a{margin-left:18px;text-decoration:none;color:#475467;font-size:15px}
+a{color:#0f766e}.w{max-width:980px;margin:0 auto;padding:0 20px}header{border-bottom:1px solid #e3e6ec}header .w{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;gap:12px;flex-wrap:wrap}
+.logo{font-weight:700;font-size:19px;text-decoration:none;color:#14181f}.logo span{color:#0f766e}nav a{margin-left:18px;text-decoration:none;color:#475467;font-size:15px}nav a:hover{color:#14181f}
 .btn{display:inline-block;background:#0f766e;color:#fff;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:600}
-.hero{text-align:center;padding:64px 0 40px}h1{font-size:clamp(30px,5vw,48px);line-height:1.15;margin:0 0 14px}.hero p{color:#475467;max-width:620px;margin:0 auto 24px;font-size:19px}
-h2{font-size:28px;margin:48px 0 12px}.g{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}.c{border:1px solid #e3e6ec;border-radius:12px;padding:18px}.c h3{margin:0 0 6px;font-size:18px}
-.calc{background:#f7f8fa;border-radius:14px;padding:22px}.calc .r{display:flex;gap:12px;flex-wrap:wrap}.calc label{flex:1;min-width:140px;font-size:14px;color:#475467}.calc input{width:100%;padding:9px;border:1px solid #d0d5dd;border-radius:8px;font:inherit}
-.big{font-size:34px;font-weight:700;color:#b42318}.p{font-size:30px;font-weight:700}.p small{font-size:14px;color:#667085;font-weight:400}
+.hero{text-align:center;padding:60px 0 36px}h1{font-size:clamp(30px,5vw,46px);line-height:1.15;margin:0 0 14px}.hero p{color:#475467;max-width:640px;margin:0 auto 22px;font-size:19px}
+.sub-cta{display:block;margin-top:10px;font-size:14px;color:#667085}
+h2{font-size:26px;margin:44px 0 12px}.g{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}.c{border:1px solid #e3e6ec;border-radius:12px;padding:18px;background:#fff}.c h3{margin:0 0 6px;font-size:18px}
+.sample{background:#f8fafc;border:1px solid #e3e6ec;border-radius:12px;padding:18px;color:#334155;font-size:15px}
+.calc{background:#f7f8fa;border:1px solid #e3e6ec;border-radius:14px;padding:22px;margin-top:36px}.calc .r{display:flex;gap:12px;flex-wrap:wrap}.calc label{flex:1;min-width:140px;font-size:14px;color:#475467}.calc input{width:100%;padding:9px;border:1px solid #d0d5dd;border-radius:8px;font:inherit;background:#fff;margin-top:4px}
+.big{font-size:34px;font-weight:700;color:#b42318}.p{font-size:30px;font-weight:700;margin:8px 0}.p small{font-size:14px;color:#667085;font-weight:400}
 footer{border-top:1px solid #e3e6ec;margin-top:64px;padding:28px 0;color:#667085;font-size:15px}footer a{margin-right:14px}details{border-bottom:1px solid #e3e6ec;padding:12px 0}summary{font-weight:600;cursor:pointer}`;
-
-const PLANS = [['Free', 0, '10 leads, basic follow-ups'], ['Starter', 9, '100 leads'], ['Growth', 19, '500 leads, AI assistance'], ['Business', 49, '2,000 leads, automation'], ['Agency', 99, '20,000 leads (single workspace)']];
 
 function layout({ title, desc, path, body, ld = [] }) {
   const url = SITE() + path;
@@ -42,27 +125,37 @@ ${ld.map(o => `<script type="application/ld+json">${JSON.stringify(o)}</script>`
 <footer><div class="w"><p><a href="/">Home</a>${Object.entries(INDUSTRIES).map(([k, v]) => `<a href="/for/${k}">${v.name}</a>`).join('')}</p><p>© ${new Date().getFullYear()} LeadRescue AI</p></div></footer></body></html>`;
 }
 
-const calc = `<div class="calc" id="calc"><h2 style="margin-top:0">Free sales-leak calculator</h2><div class="r">
-<label>Enquiries per month<input id="a" type="number" value="50"></label><label>% never followed up<input id="b" type="number" value="40"></label>
-<label>Average sale ($)<input id="c" type="number" value="200"></label><label>Close rate (%)<input id="d" type="number" value="20"></label></div>
-<p>Sales you may be losing: <span class="big" id="r"></span> per month</p></div>
+const calc = `<div class="calc" id="calc"><h2 style="margin-top:0">Free quote-leak calculator</h2><div class="r">
+<label>Enquiries / quotes per month<input id="a" type="number" value="50"></label><label>% never followed up<input id="b" type="number" value="40"></label>
+<label>Average sale ($)<input id="c" type="number" value="250"></label><label>Close rate (%)<input id="d" type="number" value="20"></label></div>
+<p>Estimated revenue leaking monthly: <span class="big" id="r"></span></p></div>
 <script>function f(){var v=function(i){return +document.getElementById(i).value||0};document.getElementById('r').textContent='$'+Math.round(v('a')*v('b')/100*v('c')*v('d')/100).toLocaleString()}document.querySelectorAll('#calc input').forEach(function(i){i.addEventListener('input',f)});f()</script>`;
 
-const features = [['Lead recovery', 'See which prospects nobody followed up with.'], ['AI follow-ups', 'Personal email and WhatsApp drafts in seconds.'], ['Lead scoring', 'Focus on the prospects most likely to buy.'], ['Revenue tracker', 'Know exactly how much you recovered.']];
+const sampleDraft = `<div class="sample"><strong>Sample follow-up draft:</strong> "Hi Alex — following up on the quote we sent earlier this week. Any questions on scope or timing before you decide? Happy to adjust options if anything changed."</div>`;
+
+const features = [
+  ['At-risk revenue tracker', 'Spot silent leads and see the exact dollar value sitting unanswered.'],
+  ['AI email & WhatsApp drafts', 'Generate personalized follow-ups in seconds and send or schedule them.'],
+  ['Priority lead scoring', 'Focus first on leads that are stale and worth the most.'],
+  ['Recovered deal log', 'Track every dollar won back after a follow-up.'],
+];
 
 function home() {
-  const body = `<div class="w"><section class="hero"><h1>Your business is losing customers. We’ll help you find them.</h1>
-<p>LeadRescue AI shows which leads went cold and writes the follow-up for you. No integrations needed.</p><a class="btn" href="/app/">Start free, 10 leads</a></section>
+  const body = `<div class="w"><section class="hero"><h1>Stop letting quoted leads go cold. Recover lost revenue on autopilot.</h1>
+<p>Import unanswered leads in 60 seconds, see revenue at risk, and send or schedule personalized email and WhatsApp follow-ups.</p>
+<a class="btn" href="/app/">Start Free — Import 10 Leads</a>
+<span class="sub-cta">Free for up to 10 leads · No credit card required</span></section>
 <div class="g">${features.map(f => `<div class="c"><h3>${f[0]}</h3>${f[1]}</div>`).join('')}</div>
-<h2>How it works</h2><ol><li>Add leads manually, import a CSV or paste a conversation.</li><li>See who has gone quiet and what each lead is worth.</li><li>Send the ready-written email or WhatsApp follow-up and track what you recover.</li></ol>
+<h2>How it works</h2><ol><li>Add leads manually, import a CSV, or paste conversation notes.</li><li>See which prospects went quiet and how much pipeline is at risk.</li><li>Send or schedule email and WhatsApp follow-ups and track recovered revenue.</li></ol>
+${sampleDraft}
 <h2>Built for</h2><p>${Object.entries(INDUSTRIES).map(([k, v]) => `<a href="/for/${k}">${v.name}</a>`).join(' · ')}</p>
 ${calc}
 <h2 id="pricing">Simple pricing</h2><div class="g">${PLANS.map(p => `<div class="c"><h3>${p[0]}</h3><div class="p">$${p[1]}<small>/month</small></div>${p[2]}</div>`).join('')}</div>
 <h2>Frequently asked questions</h2>${FAQ.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join('')}
-<p style="text-align:center;margin-top:40px"><a class="btn" href="/app/">Rescue your first lead</a></p></div>`;
+<p style="text-align:center;margin-top:40px"><a class="btn" href="/app/">See Your At-Risk Leads Free</a></p></div>`;
   return layout({
-    title: 'LeadRescue AI: Recover Lost Leads and Follow Up Automatically',
-    desc: 'Find leads that went cold, get AI-written email and WhatsApp follow-ups, and track the revenue you recover. Free for 10 leads.',
+    title: 'LeadRescue AI: Recover Lost Leads & Follow Up Automatically',
+    desc: 'Import silent leads, see revenue at risk, and send or schedule AI-written email and WhatsApp follow-ups. Free for 10 leads.',
     path: '/', body,
     ld: [
       { '@context': 'https://schema.org', '@type': 'SoftwareApplication', name: 'LeadRescue AI', applicationCategory: 'BusinessApplication', operatingSystem: 'Web', offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' } },
@@ -73,13 +166,16 @@ ${calc}
 
 function industry(slug) {
   const i = INDUSTRIES[slug];
-  const body = `<div class="w"><section class="hero"><h1>${i.h1}</h1><p>${i.intro}</p><a class="btn" href="/app/">Start free, 10 leads</a></section>
+  const body = `<div class="w"><section class="hero"><h1>${i.h1}</h1><p>${i.intro}</p>
+<a class="btn" href="/app/">Start Free — Import 10 Leads</a>
+<span class="sub-cta">Free for up to 10 leads · No credit card required</span></section>
 <h2>Where ${i.name.toLowerCase()} lose sales</h2><div class="g">${i.pains.map(p => `<div class="c">${p}</div>`).join('')}</div>
-<h2>How LeadRescue AI helps</h2><ul><li>Flags every lead that has gone quiet, with the value at risk</li><li>Writes a personal email or WhatsApp follow-up for each one</li><li>Reminds you when to follow up and tracks recovered revenue</li></ul>
-${calc}<p style="text-align:center;margin-top:32px"><a class="btn" href="/app/">Create a free account</a></p></div>`;
+<h2>How LeadRescue AI helps</h2><ul><li>Flags every silent lead along with its dollar value at risk</li><li>Drafts email and WhatsApp follow-ups you can send now or schedule</li><li>Tracks follow-up reminders and recovered revenue</li></ul>
+${sampleDraft}${calc}
+<p style="text-align:center;margin-top:32px"><a class="btn" href="/app/">Create a Free Account</a></p></div>`;
   return layout({
     title: `Lead Follow-Up Software for ${i.name} | LeadRescue AI`,
-    desc: `${i.intro.split('. ')[0]}. Track cold leads and send AI-written follow-ups. Free for 10 leads.`.replace(/"/g, ''),
+    desc: `${i.intro.split('. ')[0]}. Track cold leads and send or schedule AI follow-ups. Free for 10 leads.`.replace(/"/g, ''),
     path: `/for/${slug}`, body,
   });
 }
