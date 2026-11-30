@@ -600,10 +600,17 @@ if (fs.existsSync(dist)) {
 
 app.use((err, _req, res, _next) => { console.error(err); res.status(500).json({ error: 'Server error' }); });
 
-const port = process.env.PORT || 4000;
+const port = Number(process.env.PORT) || 4000;
+const host = process.env.HOST || '0.0.0.0';
 withDbRetry(() => migrate(), 4, 500)
   .then(() => {
-    app.listen(port, () => console.log(`LeadRescue API on http://localhost:${port}`));
+    const server = app.listen(port, host, () => {
+      console.log(`LeadRescue API listening on ${host}:${port}`);
+    });
+    server.on('error', err => {
+      console.error('LeadRescue HTTP server failed to bind:', err);
+      process.exit(1);
+    });
     setInterval(() => deliverScheduled().catch(e => console.error('Scheduled delivery worker:', e.message)), 30000);
   })
   .catch(e => { console.error('Database connection/migration failed:', e.message); process.exit(1); });
