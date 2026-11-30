@@ -2,15 +2,7 @@
     "rewrites": [
         {
             "source": "/api/:path*",
-            "destination": "https://leadrescue.onrender.com/app/:path*"
-        },
-        {
-            "source": "/",
-            "destination": "https://leadrescue.onrender.com/app/:path*"
-        },
-        {
-            "source": "/for/:slug",
-            "destination": "https://leadrescue.onrender.com/app/for/:slug"
+            "destination": "https://leadrescue.onrender.com/api/:path*"
         },
         {
             "source": "/sitemap.xml",
@@ -21,8 +13,8 @@
             "destination": "https://leadrescue.onrender.com/app/robots.txt"
         },
         {
-            "source": "/api/:path*",
-            "destination": "https://leadrescue.onrender.com/app/api/:path*"
+            "source": "/for/:slug",
+            "destination": "https://leadrescue.onrender.com/app/for/:slug"
         },
         {
             "source": "/app/assets/:path*",
@@ -37,19 +29,7 @@
             "destination": "/index.html"
         },
         {
-            "source": "/(.*)",
-            "destination": "/index.html"
-        },
-        {
-            "source": "/app/assets/:path*",
-            "destination": "/assets/:path*"
-        },
-        {
-            "source": "/app/:path*",
-            "destination": "/index.html"
-        },
-        {
-            "source": "/app",
+            "source": "/",
             "destination": "/index.html"
         },
         {
