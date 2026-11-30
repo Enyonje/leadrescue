@@ -2,7 +2,43 @@
     "rewrites": [
         {
             "source": "/api/:path*",
-            "destination": "https://https://leadrescue.onrender.com/server/:path*"
+            "destination": "https://leadrescue.onrender.com/app/:path*"
+        },
+        {
+            "source": "/",
+            "destination": "https://leadrescue.onrender.com/app/:path*"
+        },
+        {
+            "source": "/for/:slug",
+            "destination": "https://leadrescue.onrender.com/app/for/:slug"
+        },
+        {
+            "source": "/sitemap.xml",
+            "destination": "https://leadrescue.onrender.com/app/sitemap.xml"
+        },
+        {
+            "source": "/robots.txt",
+            "destination": "https://leadrescue.onrender.com/app/robots.txt"
+        },
+        {
+            "source": "/api/:path*",
+            "destination": "https://leadrescue.onrender.com/app/api/:path*"
+        },
+        {
+            "source": "/app/assets/:path*",
+            "destination": "/assets/:path*"
+        },
+        {
+            "source": "/app/:path*",
+            "destination": "/index.html"
+        },
+        {
+            "source": "/app",
+            "destination": "/index.html"
+        },
+        {
+            "source": "/(.*)",
+            "destination": "/index.html"
         },
         {
             "source": "/app/assets/:path*",

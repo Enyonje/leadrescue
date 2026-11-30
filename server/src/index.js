@@ -18,7 +18,7 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) {
   if (process.env.NODE_ENV === 'production') throw new Error('JWT_SECRET must be set to a random value of at least 32 characters in production.');
 }
 const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean);
-const APP_URL = (process.env.APP_URL || 'http://localhost:5173').replace(/\/$/, '');
+const APP_URL = (process.env.APP_URL || 'https://leadrescue.nexusthecore.com' || 'http://localhost:5173').replace(/\/$/, '');
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const tries = new Map(); // per-process rate limiter; use a shared store for multi-instance production
 const authAttempts = new Map();

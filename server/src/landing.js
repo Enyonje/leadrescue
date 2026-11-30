@@ -1,5 +1,5 @@
 // Server-rendered, crawlable marketing pages: /, /for/:industry, /sitemap.xml, /robots.txt
-const SITE = () => (process.env.SITE_URL || process.env.APP_URL || 'http://localhost:4000').replace(/\/$/, '');
+const SITE = () => (process.env.SITE_URL || process.env.APP_URL || 'https://leadrescue.nexusthecore.com' || 'http://localhost:4000').replace(/\/$/, '');
 
 const INDUSTRIES = {
   'real-estate': {
