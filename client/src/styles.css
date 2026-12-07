@@ -14,3 +14,12 @@ h2{margin:27px 0 12px;font-size:20px;letter-spacing:-.35px}.msg{margin:10px 0 4p
 .price{font-size:25px;font-weight:800}.price small{font-size:13px;color:#71818b;font-weight:400}.cur{outline:2px solid #0b8b7c}
 ul{padding-left:18px;margin:8px 0}a{color:#087f73}
 @media(max-width:640px){header{padding:12px 15px}main{padding:18px 14px 45px}.hero{padding:25px 0 18px}.hero h1{letter-spacing:-.8px}.grid2{grid-template-columns:1fr}.row>*{min-width:100%}nav{width:100%;overflow:auto}nav button{white-space:nowrap}}
+
+.action-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 20px;padding-bottom:12px;border-bottom:1px solid #e4eaee}
+.action-tabs button.on{background:#e9f7f4;border-color:#0b8b7c;color:#087f73;font-weight:750}
+.demo-callout{margin:10px 0 18px;background:linear-gradient(120deg,#f0fbf8,#fff);border-color:#cce9e2}
+.card{box-shadow:0 5px 22px rgba(22,45,55,.035)}
+main{max-width:1240px}
+button.p,.p{background:#087f73;color:#fff;border-color:#087f73}
+button.p:hover,.p:hover{background:#066b62;color:#fff}
+input:focus,textarea:focus,select:focus{outline:3px solid rgba(11,139,124,.13);border-color:#0b8b7c}

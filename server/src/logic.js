@@ -1,4 +1,4 @@
-export const PLAN_LIMITS = { free: 10, starter: 100, growth: 500, business: 2000, agency: 20000 };
+export const PLAN_LIMITS = { free: 10, starter: 100, growth: 500, pro: 2500, business: 2500, agency: 2500 };
 export const STATUSES = ['new', 'contacted', 'quote sent', 'won', 'lost'];
 export const daysSince = d => Math.max(0, Math.floor((Date.now() - new Date(d)) / 864e5));
 export const isOpen = l => l.status !== 'won' && l.status !== 'lost';
@@ -33,11 +33,11 @@ export function templateMessage(l, biz, channel) {
 }
 
 // Uses any OpenAI-compatible API if AI_API_KEY is set; otherwise (or on error) falls back to templates.
-export async function aiMessage(l, biz, channel) {
+export async function aiMessage(l, biz, channel, tone = 'Friendly, professional and concise') {
   const { AI_API_KEY, AI_API_URL, AI_MODEL } = process.env;
   if (!AI_API_KEY) return { text: templateMessage(l, biz, channel), source: 'template' };
   try {
-    const prompt = `Write a short, friendly, non-pushy ${channel === 'whatsapp' ? 'WhatsApp message' : 'sales email (include a Subject line)'} from "${biz}" following up with a prospect.
+    const prompt = `Write a short ${channel === 'whatsapp' ? 'WhatsApp message' : 'sales email (include a Subject line)'} from "${biz}" following up with a prospect. Brand voice: ${String(tone || 'Friendly and professional').slice(0,300)}.
 Prospect: ${l.name}. Status: ${l.status}. Days since last contact: ${daysSince(l.last_contact)}. Potential value: $${l.value}. Context/notes: ${l.notes || 'none'}.
 End with one clear, easy next step. Output only the message.`;
     const r = await fetch(AI_API_URL || 'https://api.openai.com/v1/chat/completions', {

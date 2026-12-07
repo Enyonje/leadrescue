@@ -4,12 +4,12 @@ import { api, tok, parseCsv, workspace } from './api.js';
 const STATUSES = ['new', 'contacted', 'quote sent', 'won', 'lost'];
 const PLANS = [
   { id: 'free', name: 'Free', price: 0, note: '10 leads, basic follow-ups' },
-  { id: 'starter', name: 'Starter', price: 9, note: 'cc' },
-  { id: 'growth', name: 'Growth', price: 19, note: '500 leads, AI drafts when configured' },
-  { id: 'business', name: 'Business', price: 49, note: '2,000 leads, team-ready pipeline' },
-  { id: 'agency', name: 'Agency', price: 99, note: '20,000 leads + client workspaces' },
+  { id: 'growth', name: 'Growth', price: 29, note: '500 leads · AI follow-up drafts · unlimited WhatsApp Web & email drafts' },
+  { id: 'pro', name: 'Pro', price: 79, note: '2,500 leads · priority pipeline · scheduled email & WhatsApp follow-ups' },
+  { id: 'agency', name: 'Agency', price: 199, note: 'Up to 10 client workspaces · team access · shared pipeline' },
 ];
-const money = n => '$' + Math.round(n || 0).toLocaleString();
+const currencyKey = () => `lr_currency_${workspace.get() || 'default'}`;
+const money = n => new Intl.NumberFormat(undefined,{style:'currency',currency:localStorage.getItem(currencyKey()) || 'USD',maximumFractionDigits:0}).format(Number(n)||0);
 const today = () => new Date().toISOString().slice(0, 10);
 const localDateTime = d => { const x = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return x.toISOString().slice(0, 16); };
 
@@ -29,7 +29,7 @@ export default function App() {
   if (!ready) return <p className="center">Loading…</p>;
   if (!user) return <Auth onAuth={(t, u) => { tok.set(t); workspace.set(u.workspace?.id); setUser(u); }} />;
 
-  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['queue', 'Outreach queue'], ['follow', 'Follow-ups'], ['agency', 'Agency'], ['price', 'Pricing']];
+  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['actions', 'Action Center'], ['agency', 'Agency'], ['price', 'Pricing'], ['settings','Settings']];
   const logout = () => { tok.set(null); workspace.set(null); setUser(null); setWorkspaces([]); };
   const refreshUser = () => api('/me').then(setUser);
   const switchWorkspace = async id => { workspace.set(id); const u = await api('/me'); setUser(u); setView('dash'); };
@@ -50,6 +50,7 @@ export default function App() {
         {view === 'follow' && <FollowUps key={user.workspace?.id} />}
         {view === 'agency' && <Agency key={user.workspace?.id} user={user} workspaces={workspaces} reload={() => api('/workspaces').then(setWorkspaces)} switchWorkspace={switchWorkspace} />}
         {view === 'price' && <Pricing user={user} refresh={refreshUser} />}
+        {view === 'settings' && <Settings user={user} />}
       </main>
     </>
   );
@@ -165,7 +166,7 @@ function Leads({ user, go }) {
   const [editing, setEditing] = useState(null);
   const load = () => api('/leads').then(setLeads);
   useEffect(() => { load(); }, []);
-  const fail = e => { if (e.status === 402) { alert(e.message); go('price'); } else setMsg(e.message); };
+  const fail = async e => { if (e.status === 402) { let risk=0; try { risk=(await api('/stats')).at_risk||0; } catch {} setMsg(`${e.message} ${money(risk)} is currently at risk in this workspace. Upgrade your plan to import and recover more leads.`); } else setMsg(e.message); };
   const add = async () => {
     setMsg(''); try {
       if (editing) await api(`/leads/${editing}`, { method: 'PATCH', body: f });
@@ -173,7 +174,7 @@ function Leads({ user, go }) {
       setF(blank); setEditing(null); load();
     } catch (e) { fail(e); }
   };
-  const upd = (id, patch) => api(`/leads/${id}`, { method: 'PATCH', body: patch }).then(load);
+  const upd = async (id, patch) => { const before=leads.find(x=>x.id===id); await api(`/leads/${id}`, { method:'PATCH', body:patch }); if(patch.status==='won' && before?.status!=='won') { const total=leads.filter(x=>x.status==='won').reduce((n,x)=>n+Number(x.value||0),0)+Number(before.value||0); setMsg(`🎉 Recovered ${money(before.value)}! Your total won revenue is now ${money(total)} with LeadRescue AI.`); } load(); };
   const del = id => { if (confirm('Delete this lead permanently?')) api(`/leads/${id}`, { method: 'DELETE' }).then(load).catch(fail); };
   const edit = l => { setEditing(l.id); setF({ name: l.name, contact: l.contact || '', value: l.value || '', status: l.status, notes: l.notes || '', last_contact: l.last_contact?.slice(0, 10) || today(), next_followup: l.next_followup?.slice(0, 10) || '' }); window.scrollTo({ top: 0, behavior: 'smooth' }); };
   const importCsv = async e => {
@@ -189,6 +190,7 @@ function Leads({ user, go }) {
   return (
     <>
       <h2>Add lead</h2>
+      <div className="card demo-callout"><b>New to LeadRescue?</b><p className="mut">Explore the Action Center with realistic sample prospects before importing your own list.</p><button onClick={async()=>{try{const d=await api('/demo',{method:'POST'});setMsg(`${d.created} sample leads loaded. Open Action Center to review drafts.`);load();}catch(e){fail(e);}}}>Load Demo Data</button></div>
       <div className="card">
         <div className="row">
           <div><label>Name</label><input value={f.name} onChange={k('name')} /></div>
@@ -206,7 +208,7 @@ function Leads({ user, go }) {
           <label className="btn">Import CSV<input type="file" accept=".csv" hidden onChange={importCsv} /></label>{' '}
           <span className="mut small">Columns: name, contact, value, status, notes, last_contact, next_followup</span>
         </p>
-        {msg && <p className="late">{msg}</p>}
+        {msg && <div className="upgrade-banner"><p className="late">{msg}</p><button className="p" onClick={()=>go('price')}>View upgrade plans</button></div>}
       </div>
       <h2>Leads ({leads.length}/{user.limit})</h2>
       <div className="card tw">
@@ -230,11 +232,32 @@ function Leads({ user, go }) {
   );
 }
 
-function OutreachQueue() {
+function ActionCenter() {
+  const [tab,setTab] = useState('review');
+  return <><h2>Action Center</h2><p className="mut">One place to review new leads, rescue cold conversations and manage scheduled outreach.</p>
+    <div className="action-tabs">{[['review','Needs Review'],['cold','Gone Cold'],['scheduled','Scheduled']].map(([k,v])=><button key={k} className={tab===k?'on':''} onClick={()=>setTab(k)}>{v}</button>)}</div>
+    {tab==='review' && <OutreachQueue compact />}
+    {tab==='cold' && <FollowUps mode="cold" />}
+    {tab==='scheduled' && <FollowUps mode="scheduled" />}
+  </>;
+}
+
+function Settings({user}) {
+  const [currency,setCurrency] = useState('USD');
+  const [sequence,setSequence] = useState(false);
+  const [tone,setTone] = useState('Friendly, professional and concise');
+  const [notice,setNotice] = useState('');
+  useEffect(()=>{api('/settings').then(v=>{setCurrency(v.currency||'USD');localStorage.setItem(currencyKey(),v.currency||'USD');setSequence(!!v.followup_sequence_enabled);setTone(v.ai_tone||'Friendly, professional and concise');}).catch(e=>setNotice(e.message));},[]);
+  const save = async patch => { try { const v=await api('/settings',{method:'PATCH',body:patch}); setCurrency(v.currency);localStorage.setItem(currencyKey(),v.currency||'USD');setSequence(!!v.followup_sequence_enabled);setTone(v.ai_tone||'Friendly, professional and concise');setNotice('Workspace settings saved.'); } catch(e){setNotice(e.message);} };
+  return <><h2>Workspace settings</h2><div className="card"><h3>Display currency</h3><p className="mut">Choose how pipeline and recovered revenue are displayed. This does not change lead values or billing currency.</p><select value={currency} onChange={e=>save({currency:e.target.value})}>{['KES','USD','GBP','EUR'].map(c=><option key={c}>{c}</option>)}</select><p className="ok">Preview: {new Intl.NumberFormat(undefined,{style:'currency',currency,maximumFractionDigits:0}).format(145000)}</p></div><div className="card"><h3>Automatic follow-up sequence</h3><p className="mut">After your first successful message, queue follow-ups for Day 1, Day 3 and Day 7. Messages are sent automatically by your configured email or WhatsApp provider. Replies, won/lost deals and opt-outs stop the sequence.</p><label className="row"><span>Enable Day 1 / Day 3 / Day 7 sequence</span><input type="checkbox" checked={sequence} onChange={e=>save({followup_sequence_enabled:e.target.checked})}/></label><p className="small mut">WhatsApp automation requires an API provider. WhatsApp Web remains a manual, click-to-send workflow.</p></div><div className="card"><h3>AI brand voice</h3><p className="mut">Describe how LeadRescue should sound when drafting messages for this workspace.</p><textarea rows="3" maxLength={300} value={tone} onChange={e=>setTone(e.target.value)} /><button onClick={()=>save({ai_tone:tone})}>Save AI tone</button></div>{notice&&<p className="mut">{notice}</p>}</>;
+}
+
+function OutreachQueue({compact=false}) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [edits, setEdits] = useState({});
+  const [scheduleAt,setScheduleAt] = useState(localDateTime(new Date(Date.now()+3600000)));
   const load = () => api('/outreach').then(setItems).catch(e => setError(e.message));
   useEffect(() => { load(); }, []);
   const save = async d => {
@@ -249,8 +272,8 @@ function OutreachQueue() {
     catch (e) { setError(e.message); } finally { setBusy(''); }
   };
   const schedule = async id => {
-    const value = prompt('Schedule for (local date/time), e.g. 2026-12-02T10:00');
-    if (!value) return;
+    const value = scheduleAt;
+    if (!value) { setError('Choose a date and time first.'); return; }
     setBusy(String(id)); setError('');
     try { await api(`/outreach/${id}/schedule`, { method: 'POST', body: { scheduled_at: new Date(value).toISOString() } }); await load(); }
     catch (e) { setError(e.message); } finally { setBusy(''); }
@@ -258,38 +281,29 @@ function OutreachQueue() {
   if (!items) return <p>{error || 'Loading outreach drafts…'}</p>;
   const visible = items.filter(x => ['draft','failed','scheduled'].includes(x.status));
   return <>
-    <h2>Outreach queue</h2>
+    {!compact && <h2>Outreach queue</h2>}
     <p className="mut">New CSV imports are analysed and personalised drafts are queued here. Review each draft before sending or scheduling.</p>
     {visible.map(d => <div className="card" key={d.id} style={{ marginBottom: 12 }}>
       <div className="row"><div><b>{d.lead_name}</b> <span className="tag">{d.channel}</span> <span className="tag">{d.status}</span><div className="mut small">{d.recipient} · {money(d.lead_value)}</div></div></div>
       {d.subject && <><label>Subject</label><input value={edits[d.id]?.subject ?? d.subject} onChange={e => setEdits(v => ({...v,[d.id]:{...v[d.id],subject:e.target.value}}))} /></>}
       <label>Message</label><textarea rows="6" value={edits[d.id]?.body ?? d.body} onChange={e => setEdits(v => ({...v,[d.id]:{...v[d.id],body:e.target.value}}))} />
       {d.error && <p className="late">{d.error}</p>}
-      {d.status !== 'scheduled' && <p><button disabled={!!busy} onClick={() => save(d)}>Save edits</button>{' '}<button className="p" disabled={!!busy} onClick={() => send(d.id)}>{busy === String(d.id) ? 'Sending…' : 'Approve & send now'}</button>{' '}<button disabled={!!busy} onClick={() => schedule(d.id)}>Schedule send</button></p>}
+      {d.status !== 'scheduled' && <p><button disabled={!!busy} onClick={() => save(d)}>Save edits</button>{' '}<button className="p" disabled={!!busy} onClick={() => send(d.id)}>{busy === String(d.id) ? 'Sending…' : 'Approve & send now'}</button>{' '}<input aria-label="Schedule date and time" type="datetime-local" value={scheduleAt} onChange={e=>setScheduleAt(e.target.value)} style={{maxWidth:220}} /><button disabled={!!busy} onClick={() => schedule(d.id)}>Schedule send</button></p>}
     </div>)}
     {!visible.length && <div className="card mut">No drafts waiting for review.</div>}
     {error && <p className="late">{error}</p>}
   </>;
 }
 
-function FollowUps() {
-  const [leads, setLeads] = useState(null);
-  const [scheduled, setScheduled] = useState([]);
-  const [error, setError] = useState('');
-  const load = () => Promise.all([api('/leads'), api('/scheduled')]).then(([all, jobs]) => { const pending = new Set(jobs.filter(j => ['pending', 'processing'].includes(j.status)).map(j => Number(j.lead_id))); setLeads(all.filter(l => !pending.has(Number(l.id)) && (l.stale || (l.next_followup && l.next_followup.slice(0, 10) <= today())))); setScheduled(jobs); }).catch(e => setError(e.message));
-  useEffect(() => { load(); }, []);
-  const cancel = async id => { try { await api(`/scheduled/${id}`, { method: 'DELETE' }); load(); } catch (e) { setError(e.message); } };
-  if (!leads) return <p>{error || 'Loading…'}</p>;
-  return <>
-    <h2>Follow-ups to send</h2><p className="mut">Review messages, send immediately, or schedule automatic delivery. Scheduled sends run while the API worker is online.</p>
-    {leads.map(l => <FollowCard key={l.id} lead={l} done={load} />)}
-    {!leads.length && <div className="card mut">No cold leads right now. 🎉</div>}
-    <h2>Scheduled deliveries</h2><div className="card tw"><table><thead><tr><th>Lead</th><th>Channel</th><th>Scheduled</th><th>Status</th><th>Action</th></tr></thead><tbody>
-      {scheduled.map(j => <tr key={j.id}><td>{j.name}</td><td>{j.channel}</td><td>{new Date(j.scheduled_at).toLocaleString()}</td><td className={j.status === 'failed' ? 'late' : j.status === 'sent' ? 'ok' : ''}>{j.status}{j.error ? ` — ${j.error}` : ''}</td><td>{j.status === 'pending' && <button onClick={() => cancel(j.id)}>Cancel</button>}</td></tr>)}
-      {!scheduled.length && <tr><td colSpan="5" className="mut">No scheduled messages yet.</td></tr>}
-    </tbody></table></div>
-    {error && <p className="late">{error}</p>}
-  </>;
+function FollowUps({mode='cold'}) {
+  const [leads,setLeads]=useState(null),[scheduled,setScheduled]=useState([]),[error,setError]=useState('');
+  const load=()=>Promise.all([api('/leads'),api('/scheduled')]).then(([all,jobs])=>{const pending=new Set(jobs.filter(j=>['pending','processing'].includes(j.status)).map(j=>Number(j.lead_id)));setLeads(all.filter(l=>!pending.has(Number(l.id))&&(l.stale||(l.next_followup&&l.next_followup.slice(0,10)<=today()))));setScheduled(jobs);}).catch(e=>setError(e.message));
+  useEffect(()=>{load();},[]);
+  const cancel=async id=>{try{await api(`/scheduled/${id}`,{method:'DELETE'});load();}catch(e){setError(e.message);}};
+  if(!leads)return <p>{error||'Loading…'}</p>;
+  return <>{mode==='cold'&&<><p className="mut">Leads silent for at least three days. Review and send a personal follow-up.</p>{leads.map(l=><FollowCard key={l.id} lead={l} done={load}/>)}{!leads.length&&<div className="card mut">No cold leads right now. 🎉</div>}</>}
+  {mode==='scheduled'&&<div className="card tw"><table><thead><tr><th>Lead</th><th>Channel</th><th>Scheduled</th><th>Status</th><th>Action</th></tr></thead><tbody>{scheduled.map(j=><tr key={j.id}><td>{j.name}</td><td>{j.channel}</td><td>{new Date(j.scheduled_at).toLocaleString()}</td><td className={j.status==='failed'?'late':j.status==='sent'?'ok':''}>{j.status}{j.error?` — ${j.error}`:''}</td><td>{j.status==='pending'&&<button onClick={()=>cancel(j.id)}>Cancel</button>}</td></tr>)}{!scheduled.length&&<tr><td colSpan="5" className="mut">No scheduled messages yet.</td></tr>}</tbody></table></div>}
+  {error&&<p className="late">{error}</p>}</>;
 }
 
 function FollowCard({ lead: l, done }) {
@@ -312,7 +326,7 @@ function FollowCard({ lead: l, done }) {
     } catch (e) { setNotice(e.message); } finally { setBusy(false); }
   };
   const schedule = async () => { setBusy(true); setNotice(''); try { const d = await api(`/leads/${l.id}/schedule`, { method: 'POST', body: { channel: ch, text, subject, scheduled_at: new Date(sendAt).toISOString() } }); setNotice(`Scheduled for ${new Date(d.scheduled_at).toLocaleString()}.`); done(); } catch (e) { setNotice(e.message); } finally { setBusy(false); } };
-  const wa = () => window.open(`https://wa.me/${(l.contact || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
+  const wa = async () => { await navigator.clipboard?.writeText(text); window.open(`https://wa.me/${(l.contact || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`, '_blank'); try { await api(`/leads/${l.id}/sent`, {method:'POST'}); setNotice('Draft copied, WhatsApp opened and contact activity logged.'); done(); } catch(e) { setNotice(e.message); } };
   return (
     <div className="card" style={{ marginBottom: 12 }}>
       <b>{l.name}</b> <span className="tag">{l.status}</span> <span className="tag">score {l.score}</span>{' '}
@@ -324,7 +338,7 @@ function FollowCard({ lead: l, done }) {
       <p>
         <button onClick={() => { setCh(ch === 'email' ? 'whatsapp' : 'email'); setNotice(''); }}>Switch to {ch === 'email' ? 'WhatsApp' : 'email'}</button>{' '}
         <button onClick={() => navigator.clipboard?.writeText(text)}>Copy</button>{' '}
-        {ch === 'whatsapp' && <button onClick={wa}>Open WhatsApp Web</button>}{' '}
+        {ch === 'whatsapp' && <button className="p" onClick={wa}>Copy & Open WhatsApp</button>}{' '}
         <button className="p" disabled={busy || !text.trim()} onClick={send}>{busy ? 'Sending…' : `Send ${ch === 'email' ? 'email' : 'WhatsApp'} now`}</button>
         <input aria-label="Schedule send" type="datetime-local" value={sendAt} onChange={e => setSendAt(e.target.value)} style={{ maxWidth: 220 }} />
         <button disabled={busy || !text.trim()} onClick={schedule}>Schedule automatic send</button>
@@ -344,7 +358,7 @@ function Agency({ user, workspaces, reload, switchWorkspace }) {
   const remove = async id => { if (!confirm('Remove this member from the workspace?')) return; try { await api(`/workspaces/${user.workspace.id}/members/${id}`, { method: 'DELETE' }); loadMembers(); } catch (e) { setNotice(e.message); } };
   return <>
     <h2>Agency workspaces</h2><p className="mut">Manage separate client workspaces. Members only see workspaces they belong to.</p>
-    <div className="card"><h3>Your workspaces</h3>{workspaces.map(w => <div className="row" key={w.id} style={{ marginTop: 8 }}><div><b>{w.name}</b><div className="mut small">{w.plan} · {w.role}</div></div><button className={w.id === user.workspace.id ? 'p' : ''} onClick={() => switchWorkspace(w.id)}>{w.id === user.workspace.id ? 'Current' : 'Switch workspace'}</button></div>)}</div>
+    <div className="card"><h3>Your workspaces</h3><button onClick={async()=>{try{const r=await fetch('/api/reports/pipeline.csv',{headers:{Authorization:'Bearer '+tok.get(),...(workspace.get()?{'X-Workspace-Id':workspace.get()}:{})}});if(!r.ok)throw new Error('Could not export report');const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='pipeline-report.csv';a.click();URL.revokeObjectURL(url);}catch(e){setNotice(e.message);}}}>Export white-label pipeline report (CSV)</button>{workspaces.map(w => <div className="row" key={w.id} style={{ marginTop: 8 }}><div><b>{w.name}</b><div className="mut small">{w.plan} · {w.role}</div></div><button className={w.id === user.workspace.id ? 'p' : ''} onClick={() => switchWorkspace(w.id)}>{w.id === user.workspace.id ? 'Current' : 'Switch workspace'}</button></div>)}</div>
     <div className="grid2" style={{ marginTop: 14 }}><div className="card"><h3>Create workspace</h3><p className="mut small">Requires Business or Agency subscription.</p><label>Workspace / client name</label><input value={name} onChange={e => setName(e.target.value)} placeholder="Client company" /><p><button className="p" onClick={create}>Create workspace</button></p></div>
       <div className="card"><h3>Invite a teammate</h3><label>Email address</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="teammate@example.com" /><label>Role</label><select value={role} onChange={e => setRole(e.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select><p><button className="p" onClick={invite}>Send invitation</button></p></div></div>
     <h2>Current workspace members</h2><div className="card">{members.map(m => <div className="row" key={m.id}><div>{m.email}<div className="mut small">{m.role}</div></div>{m.id !== user.id && user.workspace.role === 'owner' && <button onClick={() => remove(m.id)}>Remove</button>}</div>)}{!members.length && <span className="mut">No members found.</span>}</div>

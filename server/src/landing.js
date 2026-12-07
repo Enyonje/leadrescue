@@ -85,7 +85,7 @@ const FAQ = [
   ],
   [
     'Is there a free plan?',
-    'Yes. The free plan includes up to 10 leads with no credit card required. Paid plans start at $9 per month as your lead and automation needs grow.',
+    'Yes. The free plan includes up to 10 leads with no credit card required. Paid plans start at $29 per month for 500 leads, with Pro and Agency plans for growing teams.',
   ],
   [
     'Can I send immediately or schedule follow-ups?',
@@ -95,10 +95,9 @@ const FAQ = [
 
 const PLANS = [
   ['Free', 0, '10 leads · AI drafts & instant or manual sends'],
-  ['Starter', 9, '100 leads · scheduled email & WhatsApp sends'],
-  ['Growth', 19, '500 leads · AI follow-up drafts & queue'],
-  ['Business', 49, '2,000 leads · team invites & shared pipeline'],
-  ['Agency', 99, '20,000 leads · client workspaces & team roles'],
+  ['Growth', 29, '500 leads · AI follow-up drafts · WhatsApp Web & email drafts'],
+  ['Pro', 79, '2,500 leads · priority pipeline · scheduled email & WhatsApp follow-ups'],
+  ['Agency', 199, 'Up to 10 client workspaces · team access · shared pipeline'],
 ];
 
 const css = `*{box-sizing:border-box}body{margin:0;font:17px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#14181f;background:#fff}

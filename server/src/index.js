@@ -95,7 +95,7 @@ app.post('/api/webhooks/paddle', express.raw({ type: 'application/json' }), wrap
   if (!eventId) return bad(res, 'Webhook event_id missing');
   const custom = data.custom_data || {}; const userId = Number(custom.user_id) || null; const workspaceId = Number(custom.workspace_id) || null;
   const priceId = data.items?.[0]?.price?.id || data.items?.[0]?.price_id || '';
-  const priceMap = { starter: process.env.PADDLE_PRICE_STARTER, growth: process.env.PADDLE_PRICE_GROWTH, business: process.env.PADDLE_PRICE_BUSINESS, agency: process.env.PADDLE_PRICE_AGENCY };
+  const priceMap = { growth: process.env.PADDLE_PRICE_GROWTH, pro: process.env.PADDLE_PRICE_PRO, agency: process.env.PADDLE_PRICE_AGENCY };
   const plan = Object.keys(priceMap).find(k => priceMap[k] === priceId);
   await q('INSERT INTO billing_events(provider_event_id,event_name,user_id,workspace_id,payload) VALUES($1,$2,$3,$4,$5) ON CONFLICT(provider_event_id) DO NOTHING', [eventId, eventName, userId, workspaceId, evt]);
   if (eventName.startsWith('subscription.') && userId && plan) {
@@ -124,7 +124,7 @@ async function auth(req, res, next) {
     if (!rows[0]) return bad(res, 'Unauthorized', 401);
     req.user = rows[0];
     const requested = Number(req.get('X-Workspace-Id')) || null;
-    const memberships = await q(`SELECT w.id,w.name,w.plan,wm.role FROM workspace_members wm
+    const memberships = await q(`SELECT w.id,w.name,w.plan,w.ai_tone,wm.role FROM workspace_members wm
       JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.user_id=$1 ORDER BY (wm.role='owner') DESC,w.id`, [id]);
     const active = requested ? memberships.rows.find(w => w.id === requested) : memberships.rows[0];
     if (!active) return bad(res, 'Workspace access denied', 403);
@@ -155,7 +155,7 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   const { email, password } = req.body || {};
   const { rows } = await q('SELECT * FROM users WHERE email=$1', [String(email || '').trim().toLowerCase()]);
   if (!rows[0] || !(await bcrypt.compare(password || '', rows[0].password_hash))) return bad(res, 'Wrong email or password', 401);
-  const ws = await q('SELECT w.id,w.name,w.plan,wm.role FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.user_id=$1 ORDER BY w.id LIMIT 1', [rows[0].id]);
+  const ws = await q('SELECT w.id,w.name,w.plan,w.ai_tone,wm.role FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.user_id=$1 ORDER BY w.id LIMIT 1', [rows[0].id]);
   res.json({ token: sign(rows[0]), user: pub(rows[0], ws.rows[0]) });
 }));
 
@@ -186,11 +186,13 @@ app.post('/api/auth/reset', wrap(async (req, res) => {
   const { rows } = await q('SELECT * FROM users WHERE reset_hash=$1 AND reset_expires>now()', [sha(token || '')]);
   if (!rows[0]) return bad(res, 'This reset link is invalid or has expired');
   await q('UPDATE users SET password_hash=$1, reset_hash=NULL, reset_expires=NULL WHERE id=$2', [await bcrypt.hash(password, 10), rows[0].id]);
-  const ws = await q('SELECT w.id,w.name,w.plan,wm.role FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.user_id=$1 ORDER BY w.id LIMIT 1', [rows[0].id]);
+  const ws = await q('SELECT w.id,w.name,w.plan,w.ai_tone,wm.role FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.user_id=$1 ORDER BY w.id LIMIT 1', [rows[0].id]);
   res.json({ token: sign(rows[0]), user: pub(rows[0], ws.rows[0]) });
 }));
 
 app.get('/api/me', auth, (req, res) => res.json(pub(req.user, req.workspace)));
+app.get('/api/settings', auth, wrap(async (req,res)=>{const r=await q('SELECT currency,followup_sequence_enabled,ai_tone FROM workspaces WHERE id=$1',[req.workspaceId]);res.json(r.rows[0]||{currency:'USD',followup_sequence_enabled:false});}));
+app.patch('/api/settings', auth, wrap(async (req,res)=>{const currency=['KES','USD','GBP','EUR'].includes(req.body?.currency)?req.body.currency:null;const enabled=typeof req.body?.followup_sequence_enabled==='boolean'?req.body.followup_sequence_enabled:null;const tone=typeof req.body?.ai_tone==='string'?req.body.ai_tone.trim().slice(0,300):null;await q('UPDATE workspaces SET currency=COALESCE($1,currency),followup_sequence_enabled=COALESCE($2,followup_sequence_enabled),ai_tone=COALESCE($3,ai_tone) WHERE id=$4',[currency,enabled,tone,req.workspaceId]);const r=await q('SELECT currency,followup_sequence_enabled,ai_tone FROM workspaces WHERE id=$1',[req.workspaceId]);res.json(r.rows[0]);}));
 app.patch('/api/me', auth, wrap(async (req, res) => {
   const biz = String(req.body?.biz || '').trim().slice(0, 80);
   if (!biz) return bad(res, 'Business name required');
@@ -211,12 +213,14 @@ if (process.env.NODE_ENV !== 'production') {
 
 // ---- Agency workspaces ----
 app.get('/api/workspaces', auth, wrap(async (req, res) => {
-  const { rows } = await q(`SELECT w.id,w.name,w.plan,wm.role,w.owner_user_id FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.user_id=$1 ORDER BY w.id`, [req.user.id]);
+  const { rows } = await q(`SELECT w.id,w.name,w.plan,w.ai_tone,wm.role,w.owner_user_id FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.user_id=$1 ORDER BY w.id`, [req.user.id]);
   res.json(rows.map(w => ({ ...w, is_owner: w.owner_user_id === req.user.id })));
 }));
 app.post('/api/workspaces', auth, wrap(async (req, res) => {
   const name = String(req.body?.name || '').trim().slice(0, 80); if (!name) return bad(res, 'Workspace name required');
-  if (!['agency', 'business'].includes(req.user.plan)) return bad(res, 'Upgrade to Business or Agency to create additional workspaces.', 402);
+  if (req.user.plan !== 'agency') return bad(res, 'Upgrade to Agency to create additional client workspaces.', 402);
+  const owned = await q('SELECT COUNT(*)::int AS n FROM workspaces WHERE owner_user_id=$1',[req.user.id]);
+  if (Number(owned.rows[0].n) >= 10) return bad(res, 'Agency plan supports up to 10 client workspaces.', 402);
   const { rows } = await q('INSERT INTO workspaces(name,owner_user_id,plan) VALUES($1,$2,$3) RETURNING *', [name, req.user.id, req.user.plan]);
   await q("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'owner')", [rows[0].id, req.user.id]);
   res.status(201).json({ id: rows[0].id, name: rows[0].name, plan: rows[0].plan, role: 'owner' });
@@ -270,12 +274,30 @@ app.post('/api/leads/:id/send', auth, wrap(async (req, res) => {
     }
     await q(`INSERT INTO message_logs(workspace_id,lead_id,user_id,channel,recipient,subject,body,provider_id,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'sent')`, [req.workspaceId, lead.id, req.user.id, channel, recipient, subject, body, result.id || null]);
     await q("UPDATE leads SET last_contact=CURRENT_DATE,followed=true,next_followup=NULL,status=CASE WHEN status='new' THEN 'contacted' ELSE status END WHERE id=$1 AND workspace_id=$2", [lead.id, req.workspaceId]);
-    res.json({ ok: true, provider: result.provider, message_id: result.id || null });
+    let sequenceQueued=0; try { sequenceQueued=await queueFollowupSequence({workspaceId:req.workspaceId,lead,userId:req.user.id,channel,recipient}); } catch(sequenceError) { console.warn('Follow-up sequence could not be queued:',sequenceError.message); }
+    res.json({ ok: true, provider: result.provider, message_id: result.id || null, sequence_queued: sequenceQueued || 0 });
   } catch (e) {
     await q(`INSERT INTO message_logs(workspace_id,lead_id,user_id,channel,recipient,subject,body,status,error) VALUES($1,$2,$3,$4,$5,$6,$7,'failed',$8)`, [req.workspaceId, lead.id, req.user.id, channel, recipient || lead.contact, subject, body, e.message]).catch(() => { });
     return bad(res, e.message, 502);
   }
 }));
+async function queueFollowupSequence({workspaceId,lead,userId,channel,recipient}) {
+  const enabled=await q('SELECT followup_sequence_enabled,ai_tone,name FROM workspaces WHERE id=$1',[workspaceId]);
+  if(!enabled.rows[0]?.followup_sequence_enabled) return 0;
+  const claimed=await q('INSERT INTO followup_sequence_runs(workspace_id,lead_id) VALUES($1,$2) ON CONFLICT(workspace_id,lead_id) DO NOTHING RETURNING id',[workspaceId,lead.id]);
+  if(!claimed.rowCount) return 0;
+  let count=0;
+  for(const day of [1,3,7]) {
+    const draft=await aiMessage({...lead,last_contact:new Date().toISOString().slice(0,10),notes:`Follow-up ${day} in the agreed follow-up sequence. Keep it fresh, concise and helpful. ${lead.notes||''}`},'Your business',channel,enabled.rows[0].ai_tone);
+    let subject=null,body=draft.text;
+    if(channel==='email'&&body.startsWith('Subject: ')){const parts=body.split('\n');subject=parts[0].slice(9).trim();body=parts.slice(2).join('\n').trim();}
+    await q(`INSERT INTO scheduled_messages(workspace_id,lead_id,user_id,channel,recipient,subject,body,scheduled_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,now()+($8::text || ' days')::interval)`,[workspaceId,lead.id,userId,channel,recipient,subject,body,day]);
+    count++;
+  }
+  return count;
+}
+
 app.get('/api/outreach', auth, wrap(async (req, res) => {
   const { rows } = await q(`SELECT d.*,l.name AS lead_name,l.value AS lead_value,l.status AS lead_status,l.opted_out,l.replied_at
     FROM outreach_drafts d JOIN leads l ON l.id=d.lead_id WHERE d.workspace_id=$1
@@ -309,7 +331,8 @@ app.post('/api/outreach/:id/send', auth, wrap(async (req, res) => {
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'sent')`, [draft.workspace_id,draft.lead_id,draft.user_id,draft.channel,draft.recipient,draft.subject,draft.body,result.id || null]);
     await q("UPDATE leads SET last_contact=CURRENT_DATE,followed=true,next_followup=NULL,status=CASE WHEN status='new' THEN 'contacted' ELSE status END WHERE id=$1", [draft.lead_id]);
     await q("UPDATE outreach_drafts SET status='sent',error=NULL,updated_at=now() WHERE id=$1", [draft.id]);
-    res.json({ok:true,provider:result.provider,message_id:result.id || null});
+    let sequenceQueued=0; try { sequenceQueued=await queueFollowupSequence({workspaceId:draft.workspace_id,lead,userId:draft.user_id,channel:draft.channel,recipient:draft.recipient}); } catch(sequenceError) { console.warn('Follow-up sequence could not be queued:',sequenceError.message); }
+    res.json({ok:true,provider:result.provider,message_id:result.id || null,sequence_queued:sequenceQueued});
   } catch (e) {
     await q("UPDATE outreach_drafts SET status='failed',error=$2,updated_at=now() WHERE id=$1", [draft.id,String(e.message).slice(0,1000)]);
     await q(`INSERT INTO message_logs(workspace_id,lead_id,user_id,channel,recipient,subject,body,status,error)
@@ -344,6 +367,13 @@ app.post('/api/leads/:id/opt-out', auth, wrap(async (req,res) => {
   res.json({ok:true});
 }));
 
+app.get('/api/reports/pipeline.csv', auth, wrap(async (req,res)=>{
+  const {rows}=await q(`SELECT name,contact,value,status,last_contact,next_followup,notes FROM leads WHERE workspace_id=$1 ORDER BY created_at DESC`,[req.workspaceId]);
+  const esc=v=>`"${String(v??'').replace(/"/g,'""')}"`;
+  const csv=[`Workspace,${esc(req.workspace.name)}`,['Lead','Contact','Value','Status','Last contact','Next follow-up','Notes'].map(esc).join(','),...rows.map(r=>[r.name,r.contact,r.value,r.status,r.last_contact,r.next_followup,r.notes].map(esc).join(','))].join('\r\n');
+  res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition',`attachment; filename="${String(req.workspace.name||'workspace').replace(/[^a-z0-9_-]/gi,'-')}-pipeline-report.csv"`);res.send(csv);
+}));
+
 app.get('/api/messages', auth, wrap(async (req, res) => { const { rows } = await q('SELECT id,lead_id,channel,recipient,subject,status,error,created_at FROM message_logs WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 100', [req.workspaceId]); res.json(rows); }));
 app.post('/api/leads/:id/schedule', auth, wrap(async (req, res) => {
   const { rows } = await q('SELECT * FROM leads WHERE id=$1 AND workspace_id=$2', [req.params.id, req.workspaceId]); const lead = rows[0]; if (!lead) return bad(res, 'Lead not found', 404);
@@ -363,9 +393,8 @@ app.delete('/api/scheduled/:id', auth, wrap(async (req, res) => { const { rows }
 app.post('/api/billing/checkout', auth, wrap(async (req, res) => {
   const plan = String(req.body?.plan || '');
   const prices = {
-    starter: process.env.PADDLE_PRICE_STARTER,
     growth: process.env.PADDLE_PRICE_GROWTH,
-    business: process.env.PADDLE_PRICE_BUSINESS,
+    pro: process.env.PADDLE_PRICE_PRO,
     agency: process.env.PADDLE_PRICE_AGENCY,
   };
   if (!prices[plan]) return bad(res, `Paddle recurring price for ${plan} is not configured.`, 503);
@@ -439,6 +468,26 @@ app.post('/api/leads', auth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+app.post('/api/demo', auth, wrap(async (req,res) => {
+  const existing = await q('SELECT COUNT(*)::int AS n FROM leads WHERE workspace_id=$1',[req.workspaceId]);
+  if (Number(existing.rows[0].n)>0) return bad(res,'Demo data is available only in an empty workspace. Remove existing leads first.',409);
+  const samples=[
+    ['Alex Morgan','alex@example.com',1250,'quote sent','Requested a revised proposal for the office fit-out. Interested in delivery before month end.',9],
+    ['Grace Wanjiku','+254712345678',850,'contacted','Asked about the premium package and wanted to discuss payment options.',4],
+    ['Daniel Kim','daniel@example.com',2400,'new','Referred by an existing customer. Requested pricing and implementation timeline.',2]
+  ];
+  for(const [name,contact,value,status,notes,days] of samples){
+    const last=new Date(Date.now()-days*86400000).toISOString().slice(0,10);
+    const inserted=await q("INSERT INTO leads(user_id,workspace_id,name,contact,value,status,notes,last_contact) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",[req.user.id,req.workspaceId,name,contact,value,status,notes,last]);
+    const lead=inserted.rows[0], channel=contact.includes('@')?'email':'whatsapp';
+    const draft=await aiMessage(lead,req.workspace.name||req.user.biz,channel,req.workspace.ai_tone);
+    let subject=null,body=draft.text;
+    if(channel==='email'&&body.startsWith('Subject: ')){const lines=body.split('\\n');subject=lines.shift().slice(9).trim();body=lines.join('\\n').trim();}
+    await q("INSERT INTO outreach_drafts(workspace_id,lead_id,user_id,channel,recipient,subject,body) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,lead_id,channel) DO NOTHING",[req.workspaceId,lead.id,req.user.id,channel,contact,subject,body]);
+  }
+  res.status(201).json({created:samples.length});
+}));
+
 app.post('/api/leads/bulk', auth, wrap(async (req, res) => {
   const items = Array.isArray(req.body?.leads) ? req.body.leads.slice(0, 500) : [];
   const room = PLAN_LIMITS[req.workspace.plan] - (await count(req.workspaceId));
@@ -454,7 +503,7 @@ app.post('/api/leads/bulk', auth, wrap(async (req, res) => {
     const contact = String(lead.contact || '').trim();
     const channel = /^\S+@\S+\.\S+$/.test(contact) ? 'email' : (contact.replace(/\D/g, '').length >= 8 ? 'whatsapp' : null);
     if (!channel) continue;
-    const draft = await aiMessage(lead, req.workspace.name || req.user.biz, channel);
+    const draft = await aiMessage(lead, req.workspace.name || req.user.biz, channel, req.workspace.ai_tone);
     let subject = null, body = draft.text;
     if (channel === 'email' && body.startsWith('Subject: ')) {
       const lines = body.split('\n'); subject = lines.shift().slice(9).trim(); body = lines.join('\n').trim();
@@ -492,7 +541,7 @@ app.get('/api/leads/:id/message', auth, wrap(async (req, res) => {
   const { rows } = await q('SELECT * FROM leads WHERE id=$1 AND workspace_id=$2', [req.params.id, req.workspaceId]);
   if (!rows[0]) return bad(res, 'Not found', 404);
   const channel = req.query.channel === 'whatsapp' ? 'whatsapp' : 'email';
-  res.json(await aiMessage(rows[0], req.user.biz, channel));
+  res.json(await aiMessage(rows[0], req.workspace.name || req.user.biz, channel, req.workspace.ai_tone));
 }));
 
 app.get('/api/stats', auth, wrap(async (req, res) => {
