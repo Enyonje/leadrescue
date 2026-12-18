@@ -111,7 +111,10 @@ app.post('/api/webhooks/paddle', express.raw({ type: 'application/json' }), wrap
 
 app.use(express.json({ limit: '1mb' }));
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'leadrescue-api' }));
+// Keep both health paths available for Render checks and API clients.
+app.get(['/health', '/api/health'], (_req, res) => {
+  res.status(200).json({ ok: true, service: 'leadrescue-api' });
+});
 
 // ---- Auth ----
 const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '30d' });

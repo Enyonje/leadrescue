@@ -43,9 +43,6 @@ export async function migrate() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_hash TEXT, ADD COLUMN IF NOT EXISTS reset_expires TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS paddle_customer_id TEXT;
-    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'USD';
-    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS followup_sequence_enabled BOOLEAN NOT NULL DEFAULT false;
-    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS ai_tone TEXT NOT NULL DEFAULT 'Friendly, professional and concise';
     CREATE TABLE IF NOT EXISTS followup_sequence_runs (id BIGSERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, lead_id INT NOT NULL REFERENCES leads(id) ON DELETE CASCADE, started_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(workspace_id,lead_id));
     CREATE TABLE IF NOT EXISTS workspaces (
       id SERIAL PRIMARY KEY, name TEXT NOT NULL, owner_user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -57,6 +54,9 @@ export async function migrate() {
       role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner','admin','member')),
       joined_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,user_id)
     );
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'USD';
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS followup_sequence_enabled BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS ai_tone TEXT NOT NULL DEFAULT 'Friendly, professional and concise';
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS workspace_id INT REFERENCES workspaces(id) ON DELETE CASCADE;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS opted_out BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ;
