@@ -1,40 +1,15 @@
 {
-    "rewrites": [
-        {
-            "source": "/api/:path*",
-            "destination": "https://leadrescue.onrender.com/api/:path*"
-        },
-        {
-            "source": "/sitemap.xml",
-            "destination": "https://leadrescue.onrender.com/app/sitemap.xml"
-        },
-        {
-            "source": "/robots.txt",
-            "destination": "https://leadrescue.onrender.com/app/robots.txt"
-        },
-        {
-            "source": "/for/:slug",
-            "destination": "https://leadrescue.onrender.com/app/for/:slug"
-        },
-        {
-            "source": "/app/assets/:path*",
-            "destination": "/assets/:path*"
-        },
-        {
-            "source": "/app/:path*",
-            "destination": "/index.html"
-        },
-        {
-            "source": "/app",
-            "destination": "/index.html"
-        },
-        {
-            "source": "/",
-            "destination": "/index.html"
-        },
-        {
-            "source": "/(.*)",
-            "destination": "/index.html"
-        }
-    ]
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://leadrescue.onrender.com/api/:path*" },
+    { "source": "/", "destination": "https://leadrescue.onrender.com/" },
+    { "source": "/demo", "destination": "https://leadrescue.onrender.com/demo" },
+    { "source": "/use/:slug", "destination": "https://leadrescue.onrender.com/use/:slug" },
+    { "source": "/for/:slug", "destination": "https://leadrescue.onrender.com/for/:slug" },
+    { "source": "/sitemap.xml", "destination": "https://leadrescue.onrender.com/sitemap.xml" },
+    { "source": "/robots.txt", "destination": "https://leadrescue.onrender.com/robots.txt" },
+    { "source": "/app/assets/:path*", "destination": "/assets/:path*" },
+    { "source": "/app/:path*", "destination": "/index.html" },
+    { "source": "/app", "destination": "/index.html" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
 }

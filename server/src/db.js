@@ -43,7 +43,6 @@ export async function migrate() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_hash TEXT, ADD COLUMN IF NOT EXISTS reset_expires TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS paddle_customer_id TEXT;
-    CREATE TABLE IF NOT EXISTS followup_sequence_runs (id BIGSERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, lead_id INT NOT NULL REFERENCES leads(id) ON DELETE CASCADE, started_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(workspace_id,lead_id));
     CREATE TABLE IF NOT EXISTS workspaces (
       id SERIAL PRIMARY KEY, name TEXT NOT NULL, owner_user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       plan TEXT NOT NULL DEFAULT 'free', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -57,6 +56,7 @@ export async function migrate() {
     ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'USD';
     ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS followup_sequence_enabled BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS ai_tone TEXT NOT NULL DEFAULT 'Friendly, professional and concise';
+    CREATE TABLE IF NOT EXISTS followup_sequence_runs (id BIGSERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, lead_id INT NOT NULL REFERENCES leads(id) ON DELETE CASCADE, started_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(workspace_id,lead_id));
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS workspace_id INT REFERENCES workspaces(id) ON DELETE CASCADE;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS opted_out BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ;
@@ -89,8 +89,7 @@ export async function migrate() {
       lead_id INT NOT NULL REFERENCES leads(id) ON DELETE CASCADE, user_id INT REFERENCES users(id) ON DELETE SET NULL,
       channel TEXT NOT NULL CHECK (channel IN ('email','whatsapp')), recipient TEXT NOT NULL, subject TEXT, body TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','processing','scheduled','sent','failed','cancelled')),
-      error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      UNIQUE(workspace_id,lead_id,channel)
+      error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS outreach_drafts_workspace_idx ON outreach_drafts(workspace_id,status,created_at DESC);
     CREATE TABLE IF NOT EXISTS billing_events (
@@ -117,5 +116,81 @@ export async function migrate() {
     CREATE INDEX IF NOT EXISTS leads_workspace_idx ON leads(workspace_id);
     CREATE INDEX IF NOT EXISTS workspace_members_user_idx ON workspace_members(user_id);
     CREATE INDEX IF NOT EXISTS message_logs_workspace_idx ON message_logs(workspace_id,created_at DESC);
+
+    -- ===== v2: tiered autonomy, zero-friction ingestion, revenue attribution, credits =====
+    -- Workspace: autonomy rules, ingestion token, credits, booking link, declared baseline.
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS autosend_enabled BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS autosend_min_confidence INT NOT NULL DEFAULT 85;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS autosend_max_value NUMERIC NOT NULL DEFAULT 500;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS autosend_daily_cap INT NOT NULL DEFAULT 25;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS autopilot_cold_enabled BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS booking_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS baseline_response_hours NUMERIC;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS ingest_token TEXT;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS credits INT NOT NULL DEFAULT 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS workspaces_ingest_token_idx ON workspaces(ingest_token) WHERE ingest_token IS NOT NULL;
+
+    -- Leads: provenance, response timing and attribution anchors.
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual';
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS first_response_at TIMESTAMPTZ;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS rescue_sent_at TIMESTAMPTZ;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS rescue_overdue_days INT;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS rescue_channel TEXT;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS booked_at TIMESTAMPTZ;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS won_at TIMESTAMPTZ;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS external_id TEXT;
+    ALTER TABLE leads ADD COLUMN IF NOT EXISTS context JSONB NOT NULL DEFAULT '{}'::jsonb;
+    -- Legacy rows: anything already followed up counts as an attribution anchor.
+    UPDATE leads SET rescue_sent_at=COALESCE(replied_at,created_at) WHERE followed AND rescue_sent_at IS NULL;
+    CREATE INDEX IF NOT EXISTS leads_workspace_contact_idx ON leads(workspace_id,lower(contact));
+
+    -- Drafts: confidence + provenance. Replace the all-time UNIQUE with "one OPEN draft per lead/channel".
+    ALTER TABLE outreach_drafts DROP CONSTRAINT IF EXISTS outreach_drafts_workspace_id_lead_id_channel_key;
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS confidence INT;
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS confidence_reasons JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS blockers JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS trigger TEXT NOT NULL DEFAULT 'manual';
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS ai_source TEXT NOT NULL DEFAULT 'template';
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS auto_sent BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS send_after TIMESTAMPTZ;
+    ALTER TABLE outreach_drafts ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;
+    CREATE UNIQUE INDEX IF NOT EXISTS outreach_drafts_one_open_idx ON outreach_drafts(workspace_id,lead_id,channel)
+      WHERE status IN ('draft','processing','scheduled','failed');
+
+    -- Conversation thread (inbound + outbound) used for "smart thread context".
+    CREATE TABLE IF NOT EXISTS lead_messages (
+      id BIGSERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      lead_id INT NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+      direction TEXT NOT NULL CHECK (direction IN ('in','out')), channel TEXT NOT NULL,
+      subject TEXT, body TEXT NOT NULL, provider_id TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS lead_messages_lead_idx ON lead_messages(lead_id,created_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS lead_messages_provider_idx ON lead_messages(workspace_id,provider_id) WHERE provider_id IS NOT NULL;
+
+    -- Revenue attribution: one row per (lead, milestone) reached AFTER a LeadRescue-assisted message.
+    CREATE TABLE IF NOT EXISTS recovery_events (
+      id BIGSERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      lead_id INT NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('replied','booked','won')), value NUMERIC NOT NULL DEFAULT 0,
+      channel TEXT, hours_after_rescue NUMERIC, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(lead_id,kind)
+    );
+    CREATE INDEX IF NOT EXISTS recovery_events_ws_idx ON recovery_events(workspace_id,kind,created_at DESC);
+
+    -- Connector credentials (AES-256-GCM encrypted JSON).
+    CREATE TABLE IF NOT EXISTS connectors (
+      workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+      config_enc TEXT NOT NULL, key_hint TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,kind)
+    );
+
+    -- Recovery-credit ledger (pay-as-you-recover tier). ref makes grants idempotent.
+    CREATE TABLE IF NOT EXISTS credit_ledger (
+      id BIGSERIAL PRIMARY KEY, workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      delta INT NOT NULL, reason TEXT NOT NULL, ref TEXT UNIQUE, amount_cents INT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS credit_ledger_ws_idx ON credit_ledger(workspace_id,created_at DESC);
   `);
 }

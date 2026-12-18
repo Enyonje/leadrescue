@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
 import { api, tok, parseCsv, workspace } from './api.js';
+import { currencyKey, money, today, localDateTime } from './util.js';
+import ActionCenter from './ActionCenter.jsx';
+import Connect from './Connect.jsx';
+import AutonomySettings from './Autonomy.jsx';
+import Credits from './Credits.jsx';
+import { RevenueHero, Diagnostics } from './Insights.jsx';
 
-const STATUSES = ['new', 'contacted', 'quote sent', 'won', 'lost'];
+const STATUSES = ['new', 'contacted', 'quote sent', 'meeting booked', 'won', 'lost'];
 const PLANS = [
   { id: 'free', name: 'Free', price: 0, note: '10 leads, basic follow-ups' },
   { id: 'growth', name: 'Growth', price: 29, note: '500 leads · AI follow-up drafts · unlimited WhatsApp Web & email drafts' },
   { id: 'pro', name: 'Pro', price: 79, note: '2,500 leads · priority pipeline · scheduled email & WhatsApp follow-ups' },
   { id: 'agency', name: 'Agency', price: 199, note: 'Up to 10 client workspaces · team access · shared pipeline' },
 ];
-const currencyKey = () => `lr_currency_${workspace.get() || 'default'}`;
-const money = n => new Intl.NumberFormat(undefined,{style:'currency',currency:localStorage.getItem(currencyKey()) || 'USD',maximumFractionDigits:0}).format(Number(n)||0);
-const today = () => new Date().toISOString().slice(0, 10);
-const localDateTime = d => { const x = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return x.toISOString().slice(0, 16); };
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -29,7 +31,7 @@ export default function App() {
   if (!ready) return <p className="center">Loading…</p>;
   if (!user) return <Auth onAuth={(t, u) => { tok.set(t); workspace.set(u.workspace?.id); setUser(u); }} />;
 
-  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['actions', 'Action Center'], ['agency', 'Agency'], ['price', 'Pricing'], ['settings','Settings']];
+  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['actions', 'Action Center'], ['connect', 'Connect'], ['agency', 'Agency'], ['price', 'Pricing'], ['settings','Settings']];
   const logout = () => { tok.set(null); workspace.set(null); setUser(null); setWorkspaces([]); };
   const refreshUser = () => api('/me').then(setUser);
   const switchWorkspace = async id => { workspace.set(id); const u = await api('/me'); setUser(u); setView('dash'); };
@@ -46,7 +48,8 @@ export default function App() {
       <main>
         {view === 'dash' && <Dashboard key={user.workspace?.id} user={user} setUser={setUser} go={setView} />}
         {view === 'leads' && <Leads key={user.workspace?.id} user={user} go={setView} />}
-        {view === 'queue' && <OutreachQueue key={user.workspace?.id} />}
+        {view === 'actions' && <ActionCenter key={user.workspace?.id} FollowUps={FollowUps} go={setView} />}
+        {view === 'connect' && <Connect key={user.workspace?.id} />}
         {view === 'follow' && <FollowUps key={user.workspace?.id} />}
         {view === 'agency' && <Agency key={user.workspace?.id} user={user} workspaces={workspaces} reload={() => api('/workspaces').then(setWorkspaces)} switchWorkspace={switchWorkspace} />}
         {view === 'price' && <Pricing user={user} refresh={refreshUser} />}
@@ -108,8 +111,9 @@ function Auth({ onAuth }) {
   return (
     <main>
       <div className="hero">
-        <h1>Your business is losing customers.<br />We’ll help you find them.</h1>
-        <p>Add your leads, see who went cold, and send AI-written follow-ups by email or WhatsApp. No integrations needed.</p>
+        <h1>Recover the revenue hiding in unanswered WhatsApp and email leads.</h1>
+        <p>Reply to missed calls, forms and enquiries in seconds, rescue quotes that went quiet, and see exactly what you won back. Nothing is sent without your approval unless you switch auto-send on.</p>
+        <p style={{ marginTop: 12 }}><a className="btn" href="/demo">Try the live demo, no signup</a></p>
       </div>
       <div className="grid2">
         <form className="card" onSubmit={submit}>
@@ -139,15 +143,18 @@ function Dashboard({ user, setUser, go }) {
   if (!s) return <p>{err || 'Loading…'}</p>;
   const cards = [
     ['Leads', `${s.leads}/${s.limit}`], ['Gone cold (3+ days)', s.cold, 'late'], ['Revenue at risk', money(s.at_risk)],
-    ['Open pipeline', money(s.pipeline)], ['Recovered revenue', money(s.recovered), 'ok'], ['Total won', money(s.won)],
+    ['Open pipeline', money(s.pipeline)], ['Total won', money(s.won)],
   ];
   return (
     <>
+      <RevenueHero initial={s} onStats={setS} />
+      {s.leads === 0 && <div className="card demo-callout" style={{ marginBottom: 14 }}><b>Welcome!</b> Your dashboard fills in as leads arrive. <button className="p" onClick={() => go('actions')}>Open the Action Center</button> <button onClick={() => go('connect')}>Connect a lead source</button></div>}
       <h2>Dashboard</h2>
       <div className="grid">{cards.map(([a, b, c]) => <div className="card" key={a}><div className="mut">{a}</div><div className={'big ' + (c || '')}>{b}</div></div>)}</div>
+      <Diagnostics />
       <h2>Reminders due</h2>
       <div className="card">
-        {s.due.length ? s.due.map(l => <div key={l.id}>{l.name} <span className="late">due {l.next_followup}</span> <button onClick={() => go('follow')}>Follow up</button></div>)
+        {s.due.length ? s.due.map(l => <div key={l.id}>{l.name} <span className="late">due {l.next_followup}</span> <button onClick={() => go('actions')}>Follow up</button></div>)
           : <span className="mut">Nothing due. Set a “next follow-up” date on a lead.</span>}
       </div>
       <h2>Business name <span className="mut small">(used in messages)</span></h2>
@@ -182,7 +189,7 @@ function Leads({ user, go }) {
     try {
       if (file.size > 1024 * 1024) throw new Error('CSV must be 1 MB or smaller.');
       const d = await api('/leads/bulk', { method: 'POST', body: { leads: parseCsv(await file.text()) } });
-      setMsg(`Imported ${d.imported}, created ${d.queued || 0} personalised outreach drafts${d.skipped ? `, skipped ${d.skipped} (plan limit or missing name)` : ''}. Review them in Outreach queue.`);
+      setMsg(`Imported ${d.imported}, created ${d.queued || 0} personalised outreach drafts${d.skipped ? `, skipped ${d.skipped} (plan limit or missing name)` : ''}. Review them in the Action Center.`);
       load();
     } catch (err) { fail(err); } finally { e.target.value = ''; }
   };
@@ -232,16 +239,6 @@ function Leads({ user, go }) {
   );
 }
 
-function ActionCenter() {
-  const [tab,setTab] = useState('review');
-  return <><h2>Action Center</h2><p className="mut">One place to review new leads, rescue cold conversations and manage scheduled outreach.</p>
-    <div className="action-tabs">{[['review','Needs Review'],['cold','Gone Cold'],['scheduled','Scheduled']].map(([k,v])=><button key={k} className={tab===k?'on':''} onClick={()=>setTab(k)}>{v}</button>)}</div>
-    {tab==='review' && <OutreachQueue compact />}
-    {tab==='cold' && <FollowUps mode="cold" />}
-    {tab==='scheduled' && <FollowUps mode="scheduled" />}
-  </>;
-}
-
 function Settings({user}) {
   const [currency,setCurrency] = useState('USD');
   const [sequence,setSequence] = useState(false);
@@ -249,50 +246,7 @@ function Settings({user}) {
   const [notice,setNotice] = useState('');
   useEffect(()=>{api('/settings').then(v=>{setCurrency(v.currency||'USD');localStorage.setItem(currencyKey(),v.currency||'USD');setSequence(!!v.followup_sequence_enabled);setTone(v.ai_tone||'Friendly, professional and concise');}).catch(e=>setNotice(e.message));},[]);
   const save = async patch => { try { const v=await api('/settings',{method:'PATCH',body:patch}); setCurrency(v.currency);localStorage.setItem(currencyKey(),v.currency||'USD');setSequence(!!v.followup_sequence_enabled);setTone(v.ai_tone||'Friendly, professional and concise');setNotice('Workspace settings saved.'); } catch(e){setNotice(e.message);} };
-  return <><h2>Workspace settings</h2><div className="card"><h3>Display currency</h3><p className="mut">Choose how pipeline and recovered revenue are displayed. This does not change lead values or billing currency.</p><select value={currency} onChange={e=>save({currency:e.target.value})}>{['KES','USD','GBP','EUR'].map(c=><option key={c}>{c}</option>)}</select><p className="ok">Preview: {new Intl.NumberFormat(undefined,{style:'currency',currency,maximumFractionDigits:0}).format(145000)}</p></div><div className="card"><h3>Automatic follow-up sequence</h3><p className="mut">After your first successful message, queue follow-ups for Day 1, Day 3 and Day 7. Messages are sent automatically by your configured email or WhatsApp provider. Replies, won/lost deals and opt-outs stop the sequence.</p><label className="row"><span>Enable Day 1 / Day 3 / Day 7 sequence</span><input type="checkbox" checked={sequence} onChange={e=>save({followup_sequence_enabled:e.target.checked})}/></label><p className="small mut">WhatsApp automation requires an API provider. WhatsApp Web remains a manual, click-to-send workflow.</p></div><div className="card"><h3>AI brand voice</h3><p className="mut">Describe how LeadRescue should sound when drafting messages for this workspace.</p><textarea rows="3" maxLength={300} value={tone} onChange={e=>setTone(e.target.value)} /><button onClick={()=>save({ai_tone:tone})}>Save AI tone</button></div>{notice&&<p className="mut">{notice}</p>}</>;
-}
-
-function OutreachQueue({compact=false}) {
-  const [items, setItems] = useState(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState('');
-  const [edits, setEdits] = useState({});
-  const [scheduleAt,setScheduleAt] = useState(localDateTime(new Date(Date.now()+3600000)));
-  const load = () => api('/outreach').then(setItems).catch(e => setError(e.message));
-  useEffect(() => { load(); }, []);
-  const save = async d => {
-    const edit = edits[d.id] || {};
-    setBusy(String(d.id)); setError('');
-    try { await api(`/outreach/${d.id}`, { method: 'PATCH', body: { body: edit.body ?? d.body, subject: edit.subject ?? d.subject } }); await load(); }
-    catch (e) { setError(e.message); } finally { setBusy(''); }
-  };
-  const send = async id => {
-    setBusy(String(id)); setError('');
-    try { await api(`/outreach/${id}/send`, { method: 'POST' }); await load(); }
-    catch (e) { setError(e.message); } finally { setBusy(''); }
-  };
-  const schedule = async id => {
-    const value = scheduleAt;
-    if (!value) { setError('Choose a date and time first.'); return; }
-    setBusy(String(id)); setError('');
-    try { await api(`/outreach/${id}/schedule`, { method: 'POST', body: { scheduled_at: new Date(value).toISOString() } }); await load(); }
-    catch (e) { setError(e.message); } finally { setBusy(''); }
-  };
-  if (!items) return <p>{error || 'Loading outreach drafts…'}</p>;
-  const visible = items.filter(x => ['draft','failed','scheduled'].includes(x.status));
-  return <>
-    {!compact && <h2>Outreach queue</h2>}
-    <p className="mut">New CSV imports are analysed and personalised drafts are queued here. Review each draft before sending or scheduling.</p>
-    {visible.map(d => <div className="card" key={d.id} style={{ marginBottom: 12 }}>
-      <div className="row"><div><b>{d.lead_name}</b> <span className="tag">{d.channel}</span> <span className="tag">{d.status}</span><div className="mut small">{d.recipient} · {money(d.lead_value)}</div></div></div>
-      {d.subject && <><label>Subject</label><input value={edits[d.id]?.subject ?? d.subject} onChange={e => setEdits(v => ({...v,[d.id]:{...v[d.id],subject:e.target.value}}))} /></>}
-      <label>Message</label><textarea rows="6" value={edits[d.id]?.body ?? d.body} onChange={e => setEdits(v => ({...v,[d.id]:{...v[d.id],body:e.target.value}}))} />
-      {d.error && <p className="late">{d.error}</p>}
-      {d.status !== 'scheduled' && <p><button disabled={!!busy} onClick={() => save(d)}>Save edits</button>{' '}<button className="p" disabled={!!busy} onClick={() => send(d.id)}>{busy === String(d.id) ? 'Sending…' : 'Approve & send now'}</button>{' '}<input aria-label="Schedule date and time" type="datetime-local" value={scheduleAt} onChange={e=>setScheduleAt(e.target.value)} style={{maxWidth:220}} /><button disabled={!!busy} onClick={() => schedule(d.id)}>Schedule send</button></p>}
-    </div>)}
-    {!visible.length && <div className="card mut">No drafts waiting for review.</div>}
-    {error && <p className="late">{error}</p>}
-  </>;
+  return <><h2>Workspace settings</h2><div className="card"><h3>Display currency</h3><p className="mut">Choose how pipeline and recovered revenue are displayed. This does not change lead values or billing currency.</p><select value={currency} onChange={e=>save({currency:e.target.value})}>{['KES','USD','GBP','EUR'].map(c=><option key={c}>{c}</option>)}</select><p className="ok">Preview: {new Intl.NumberFormat(undefined,{style:'currency',currency,maximumFractionDigits:0}).format(145000)}</p></div><div className="card"><h3>Automatic follow-up sequence</h3><p className="mut">After your first successful message, queue follow-ups for Day 1, Day 3 and Day 7. Messages are sent automatically by your configured email or WhatsApp provider. Replies, won/lost deals and opt-outs stop the sequence.</p><label className="row"><span>Enable Day 1 / Day 3 / Day 7 sequence</span><input type="checkbox" checked={sequence} onChange={e=>save({followup_sequence_enabled:e.target.checked})}/></label><p className="small mut">WhatsApp automation requires an API provider. WhatsApp Web remains a manual, click-to-send workflow.</p></div><div className="card"><h3>AI brand voice</h3><p className="mut">Describe how LeadRescue should sound when drafting messages for this workspace.</p><textarea rows="3" maxLength={300} value={tone} onChange={e=>setTone(e.target.value)} /><button onClick={()=>save({ai_tone:tone})}>Save AI tone</button></div>{notice&&<p className="mut">{notice}</p>}<h2>Autonomy</h2><AutonomySettings/></>;
 }
 
 function FollowUps({mode='cold'}) {
@@ -380,6 +334,7 @@ function Pricing({ user, refresh }) {
       </div>)}
     </div>
     {error && <p className="late">{error}</p>}
+    <Credits plan={user.plan} refresh={refresh} />
     <p className="mut small">Payments are processed securely by Paddle. Your subscription changes only after a verified provider webhook is received.</p>
   </>;
 }

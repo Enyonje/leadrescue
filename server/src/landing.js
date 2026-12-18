@@ -75,30 +75,28 @@ const INDUSTRIES = {
 };
 
 const FAQ = [
-  [
-    'What is LeadRescue AI?',
-    'LeadRescue AI is a lead follow-up and recovery workspace. You add or import leads, see which ones are going cold and how much revenue is at risk, and send or schedule personalized email and WhatsApp follow-ups.',
-  ],
-  [
-    'Do I need to connect a heavy CRM or inbox first?',
-    'No. You can add leads manually, import a CSV, or paste conversation notes to get started in minutes without complex setup.',
-  ],
-  [
-    'Is there a free plan?',
-    'Yes. The free plan includes up to 10 leads with no credit card required. Paid plans start at $29 per month for 500 leads, with Pro and Agency plans for growing teams.',
-  ],
-  [
-    'Can I send immediately or schedule follow-ups?',
-    'Yes. You can review and edit AI-drafted email or WhatsApp messages to send right away, or schedule automatic delivery for a future time.',
-  ],
+  ['What is LeadRescue AI?', 'LeadRescue AI is a WhatsApp + email revenue-recovery engine. It captures leads from missed calls, web forms, WhatsApp, email, Meta lead ads and Shopify checkouts, drafts a context-aware reply in seconds, and tracks the exact revenue each rescued conversation brings back.'],
+  ['Will it message my customers without asking me?', 'Only if you turn it on. By default nothing goes out until you approve it with one tap. With confidence-based auto-send enabled, routine low-value replies (a missed-call check-in, a booking link) send immediately, while high-ticket, sensitive or low-confidence drafts wait for your approval. You set the thresholds and a daily cap.'],
+  ['How fast is the first reply?', 'Missed calls, form submissions and inbound WhatsApp messages create a draft the moment they arrive, and with auto-send on they can be answered in well under a minute. Response time is measured and shown on your dashboard.'],
+  ['Do I need to connect a heavy CRM or inbox first?', 'No. Start by forwarding or BCC-ing email, pasting a webhook URL into your website form or phone system, or importing a CSV. HubSpot, Pipedrive, Shopify, Meta Lead Ads and the WhatsApp Cloud API connect with a token and no code.'],
+  ['How do you prove ROI?', 'A win only counts as recovered revenue if it happens after a message LeadRescue helped send. The dashboard shows recovered revenue, revenue still in play, response time before and after, and which channel leaks the most warm deals.'],
+  ['Is this the same as other products called Lead Rescue?', 'No. Several unrelated tools share the name, for example for HVAC contractors or car dealerships. LeadRescue AI by Nexus Core is built specifically for WhatsApp-first and email revenue recovery for service businesses, agencies and online shops.'],
+  ['Is there a free plan, and a no-subscription option?', 'Yes to both. Free includes 10 leads. Pay-as-you-recover has no monthly fee: start with 10 free credits and buy packs only when you need them, with one credit per message sent. Paid plans start at $29 per month.'],
 ];
 
 const PLANS = [
-  ['Free', 0, '10 leads · AI drafts & instant or manual sends'],
-  ['Growth', 29, '500 leads · AI follow-up drafts · WhatsApp Web & email drafts'],
-  ['Pro', 79, '2,500 leads · priority pipeline · scheduled email & WhatsApp follow-ups'],
+  ['Free', 0, '10 leads · AI drafts & 1-tap approval'],
+  ['Pay-as-you-recover', 0, 'No monthly fee · 10 free credits · 1 credit per message sent · packs from $9'],
+  ['Growth', 29, '500 leads · auto-send rules · missed-call, form & WhatsApp triggers'],
+  ['Pro', 79, '2,500 leads · Shopify, Meta Lead Ads & CRM connectors · scheduled sequences'],
   ['Agency', 199, 'Up to 10 client workspaces · team access · shared pipeline'],
 ];
+
+const USE_CASES = {
+  'whatsapp-lead-recovery': { h1: 'WhatsApp lead recovery: reply to every enquiry before a competitor does', intro: 'Most CRMs treat WhatsApp as an afterthought. LeadRescue AI is built WhatsApp-first: inbound messages create leads automatically, replies are drafted with the last messages as context, and every recovered deal is tracked.', points: ['Inbound WhatsApp Cloud API messages become leads with no copy-paste', 'Free-form replies inside the 24-hour window, approved templates outside it', 'A customer reply instantly stops follow-ups so you never double-message'] },
+  'missed-call-text-back': { h1: 'Missed-call text-back: check in within 60 seconds', intro: 'When a call goes unanswered, the caller is already dialling your competitor. Point your phone system at LeadRescue and a WhatsApp check-in is drafted (or sent, if you allow it) the moment the call is missed.', points: ['Works with Twilio-style status callbacks and any system that can call a webhook', 'Callers become leads with the call time recorded', 'Speed-to-lead is measured so you can see the improvement'] },
+  'abandoned-checkout-recovery': { h1: 'Abandoned checkout recovery over email and WhatsApp', intro: 'Connect Shopify and every abandoned checkout becomes a lead with the exact items and total. LeadRescue waits so it never interrupts a live checkout, then drafts a reminder that mentions what was left behind.', points: ['Signed Shopify webhooks, no app install needed', 'A completed order closes the loop and counts as recovered revenue', 'Auto-send only when confidence is high, otherwise one-tap approval'] },
+};
 
 const css = `*{box-sizing:border-box}body{margin:0;font:17px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#14181f;background:#fff}
 a{color:#0f766e}.w{max-width:980px;margin:0 auto;padding:0 20px}header{border-bottom:1px solid #e3e6ec}header .w{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;gap:12px;flex-wrap:wrap}
@@ -133,34 +131,92 @@ const calc = `<div class="calc" id="calc"><h2 style="margin-top:0">Free quote-le
 const sampleDraft = `<div class="sample"><strong>Sample follow-up draft:</strong> "Hi Alex — following up on the quote we sent earlier this week. Any questions on scope or timing before you decide? Happy to adjust options if anything changed."</div>`;
 
 const features = [
-  ['At-risk revenue tracker', 'Spot silent leads and see the exact dollar value sitting unanswered.'],
-  ['AI email & WhatsApp drafts', 'Generate personalized follow-ups in seconds and send or schedule them.'],
-  ['Priority lead scoring', 'Focus first on leads that are stale and worth the most.'],
-  ['Recovered deal log', 'Track every dollar won back after a follow-up.'],
+  ['Tiered autonomy', 'Auto-send routine, low-risk replies. Pause high-ticket or sensitive leads in a one-tap approval queue.'],
+  ['Speed-to-lead triggers', 'Missed calls, web forms, WhatsApp and email enquiries get a context-aware reply in seconds.'],
+  ['Zero-friction capture', 'WhatsApp Cloud API, email forwarding, Meta Lead Ads, Shopify, HubSpot and Pipedrive. No copy-paste.'],
+  ['Recovered revenue counter', 'Every win after a rescue message is attributed, so you can see what LeadRescue paid back.'],
 ];
 
 function home() {
-  const body = `<div class="w"><section class="hero"><h1>Stop letting quoted leads go cold. Recover lost revenue on autopilot.</h1>
-<p>Import unanswered leads in 60 seconds, see revenue at risk, and send or schedule personalized email and WhatsApp follow-ups.</p>
-<a class="btn" href="/app/">Start Free — Import 10 Leads</a>
-<span class="sub-cta">Free for up to 10 leads · No credit card required</span></section>
+  const body = `<div class="w"><section class="hero"><h1>Recover the revenue hiding in unanswered WhatsApp and email leads</h1>
+<p>LeadRescue AI answers missed calls, forms and enquiries in seconds, rescues quotes that went quiet, and shows the exact revenue it brought back.</p>
+<a class="btn" href="/demo">Try the live demo, no signup</a> <a class="btn" style="background:#fff;color:#0f766e;border:1px solid #0f766e" href="/app/">Start free</a>
+<span class="sub-cta">Free for 10 leads · Or pay-as-you-recover with no monthly fee · Nothing sends without your say-so unless you switch auto-send on</span></section>
 <div class="g">${features.map(f => `<div class="c"><h3>${f[0]}</h3>${f[1]}</div>`).join('')}</div>
-<h2>How it works</h2><ol><li>Add leads manually, import a CSV, or paste conversation notes.</li><li>See which prospects went quiet and how much pipeline is at risk.</li><li>Send or schedule email and WhatsApp follow-ups and track recovered revenue.</li></ol>
+<h2>How it works</h2><ol><li><b>Capture.</b> Missed calls, web forms, WhatsApp, email, Meta lead ads and Shopify checkouts flow in on their own.</li><li><b>Reply in seconds.</b> The AI drafts a message using the last messages, deal stage or cart contents. Routine ones can send themselves, big ones wait for one tap.</li><li><b>Prove it.</b> Replies, bookings and wins after a rescue are attributed to dollars (or shillings) on your dashboard.</li></ol>
 ${sampleDraft}
+<h2>Built for WhatsApp-first markets</h2><p>East Africa, the Middle East, Latin America, Europe and global e-commerce and agencies, where customers message on WhatsApp and a late reply loses the sale. Most US-centric CRMs bolt WhatsApp on as an afterthought; here it is the primary channel, alongside email.</p>
+<p>${Object.entries(USE_CASES).map(([k]) => `<a href="/use/${k}">${k.replace(/-/g, ' ')}</a>`).join(' · ')}</p>
 <h2>Built for</h2><p>${Object.entries(INDUSTRIES).map(([k, v]) => `<a href="/for/${k}">${v.name}</a>`).join(' · ')}</p>
 ${calc}
-<h2 id="pricing">Simple pricing</h2><div class="g">${PLANS.map(p => `<div class="c"><h3>${p[0]}</h3><div class="p">$${p[1]}<small>/month</small></div>${p[2]}</div>`).join('')}</div>
+<h2 id="pricing">Simple, low-risk pricing</h2><div class="g">${PLANS.map(p => `<div class="c"><h3>${p[0]}</h3><div class="p">${p[1] ? '$' + p[1] + '<small>/month</small>' : '$0<small>/month</small>'}</div>${p[2]}</div>`).join('')}</div>
 <h2>Frequently asked questions</h2>${FAQ.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join('')}
-<p style="text-align:center;margin-top:40px"><a class="btn" href="/app/">See Your At-Risk Leads Free</a></p></div>`;
+<p style="text-align:center;margin-top:40px"><a class="btn" href="/demo">Try the live demo</a></p></div>`;
   return layout({
-    title: 'LeadRescue AI: Recover Lost Leads & Follow Up Automatically',
-    desc: 'Import silent leads, see revenue at risk, and send or schedule AI-written email and WhatsApp follow-ups. Free for 10 leads.',
+    title: 'LeadRescue AI: WhatsApp + Email Revenue Recovery for Missed Leads',
+    desc: 'Answer missed calls, forms and WhatsApp enquiries in seconds, rescue quotes that went quiet, and see the exact revenue recovered. Try the live demo free.',
     path: '/', body,
     ld: [
-      { '@context': 'https://schema.org', '@type': 'SoftwareApplication', name: 'LeadRescue AI', applicationCategory: 'BusinessApplication', operatingSystem: 'Web', offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' } },
+      { '@context': 'https://schema.org', '@type': 'SoftwareApplication', name: 'LeadRescue AI', applicationCategory: 'BusinessApplication', operatingSystem: 'Web', description: 'WhatsApp and email lead recovery with speed-to-lead automation and revenue attribution.', offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' } },
       { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: FAQ.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })) },
     ],
   });
+}
+
+function useCase(slug) {
+  const u = USE_CASES[slug];
+  const body = `<div class="w"><section class="hero"><h1>${u.h1}</h1><p>${u.intro}</p><a class="btn" href="/demo">Try the live demo</a></section>
+<div class="g">${u.points.map(p => `<div class="c">${p}</div>`).join('')}</div>${sampleDraft}
+<p style="text-align:center;margin-top:32px"><a class="btn" href="/app/">Start free</a></p></div>`;
+  return layout({ title: `${u.h1.split(':')[0]} | LeadRescue AI`, desc: u.intro.slice(0, 155).replace(/"/g, ''), path: `/use/${slug}`, body });
+}
+
+// Interactive sandbox: five realistic overdue leads, in-browser drafting and approval. Nothing is sent; no AI call is made (so it cannot be abused).
+function demo() {
+  const leads = [
+    { n: 'Alex Morgan', c: 'alex@example.com', ch: 'email', v: 1250, s: 'Quote sent', d: 9, note: 'Asked for a revised proposal on the office fit-out. Wants delivery before month end.', conf: 62, why: 'High-ticket lead and an active quote: a person should look at this one.' },
+    { n: 'Grace Wanjiku', c: '+254 712 345 678', ch: 'whatsapp', v: 850, s: 'Contacted', d: 4, note: 'Asked about the premium package and payment options.', conf: 71, why: 'Mentions payment options. Approval recommended.' },
+    { n: 'Daniel Kim', c: 'daniel@example.com', ch: 'email', v: 2400, s: 'New', d: 5, note: 'Referred by a customer. Wants pricing and an implementation timeline.', conf: 58, why: 'High-ticket lead above the auto-send limit.' },
+    { n: 'Amina Hassan', c: '+971 50 123 4567', ch: 'whatsapp', v: 320, s: 'Contacted', d: 3, note: 'Asked if the Thursday slot for a site visit was still open.', conf: 93, why: 'Routine, low-value, booking-link reply.' },
+    { n: 'Carlos Mendes', c: 'carlos@example.com', ch: 'email', v: 180, s: 'New', d: 6, note: 'Wanted delivery time to Nairobi for a bulk order.', conf: 91, why: 'Routine low-value question.' },
+  ];
+  const body = `<div class="w"><section class="hero" style="padding-bottom:12px"><h1>Live demo: rescue five overdue leads</h1>
+<p>Draft, approve and "send" below. It is a sandbox: nothing is actually sent and no account is needed.</p></section>
+<div class="dm-top"><div><small>Sandbox revenue recovered</small><div class="dm-big" id="rec">$0</div></div><div><small>At risk right now</small><div class="dm-big" style="color:#b42318" id="risk">$0</div></div>
+<label class="dm-auto"><input type="checkbox" id="auto"> Auto-send leads with confidence ≥ 85 and value ≤ $500</label></div>
+<div id="list"></div>
+<p style="text-align:center;margin-top:32px"><a class="btn" href="/app/">Like it? Start free and connect your real leads</a><span class="sub-cta">WhatsApp, email, missed calls, forms, Shopify, Meta Lead Ads and CRMs connect in minutes.</span></p></div>
+<style>.dm-top{display:flex;gap:24px;align-items:flex-end;flex-wrap:wrap;background:#f7f8fa;border:1px solid #e3e6ec;border-radius:14px;padding:16px 20px;margin-bottom:16px}.dm-big{font-size:32px;font-weight:700;color:#0f766e}.dm-auto{font-size:14px;color:#475467;margin-left:auto}
+.dm-card{border:1px solid #e3e6ec;border-radius:12px;padding:16px;margin-bottom:12px}.dm-h{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}.dm-chip{font-size:12px;border-radius:99px;padding:2px 10px;background:#eef2f6;color:#475467;margin-right:6px}
+.dm-ok{background:#dcfae6;color:#067647}.dm-warn{background:#fef0c7;color:#93370d}.dm-card textarea{width:100%;min-height:110px;margin-top:10px;font:15px/1.5 inherit;border:1px solid #d0d5dd;border-radius:8px;padding:10px}
+.dm-card button{font:inherit;font-weight:600;border-radius:8px;padding:8px 14px;border:1px solid #0f766e;background:#fff;color:#0f766e;cursor:pointer;margin:8px 8px 0 0}.dm-card button.p{background:#0f766e;color:#fff}.dm-note{font-size:14px;color:#475467;margin-top:8px}</style>
+<script>(function(){
+var L=${JSON.stringify(leads)};var rec=0,state={};
+var fmt=function(n){return '$'+Math.round(n).toLocaleString()};
+function draft(l){var f=l.n.split(' ')[0];
+ if(l.ch==='whatsapp')return 'Hi '+f+', it\\'s Acme. '+(l.n==='Amina Hassan'?'Yes, Thursday is still open for the site visit. Want me to lock in 10am? You can pick a time here: acme.example/book':'Following up on your question about the '+(l.v>500?'premium package. Happy to walk you through payment options. Would a quick call today suit you?':'order.'));
+ if(l.n==='Alex Morgan')return 'Subject: Your revised proposal\\n\\nHi Alex,\\n\\nFollowing up on the revised fit-out proposal. If anything about scope or timing needs changing to deliver before month end, tell me and I will update it today.\\n\\nWould you like to go ahead?\\n\\nBest regards,\\nAcme';
+ if(l.n==='Daniel Kim')return 'Subject: Pricing and timeline\\n\\nHi Daniel,\\n\\nThanks for the referral. I have your pricing and an implementation timeline ready. Can I send them over, or would a 15-minute call be easier?\\n\\nBest regards,\\nAcme';
+ return 'Subject: Delivery to Nairobi\\n\\nHi '+f+',\\n\\nFollowing up on your bulk order question. Delivery to Nairobi is quick once confirmed. Want me to send the exact timing?\\n\\nBest regards,\\nAcme';}
+function risk(){var t=0;L.forEach(function(l,i){if(!state[i]||state[i].st<2)t+=l.v});document.getElementById('risk').textContent=fmt(t)}
+function send(i,auto){var s=state[i];if(s.st>=1)return;s.st=1;s.t=(auto?1.8:3+Math.random()*6).toFixed(1);render();
+ setTimeout(function(){s.st=1.5;render()},900)}
+function win(i){var s=state[i];if(s.st>=2)return;s.st=2;rec+=L[i].v;document.getElementById('rec').textContent=fmt(rec);risk();render()}
+function render(){var h='';L.forEach(function(l,i){var s=state[i]||(state[i]={st:0,txt:''});var autoOk=l.conf>=85&&l.v<=500;
+ h+='<div class="dm-card"><div class="dm-h"><div><b>'+l.n+'</b> <span class="dm-chip">'+l.ch+'</span><span class="dm-chip">'+l.s+' · silent '+l.d+'d</span><span class="dm-chip">'+fmt(l.v)+'</span></div>'+
+ (s.txt?'<span class="dm-chip '+(autoOk?'dm-ok':'dm-warn')+'">Confidence '+l.conf+'</span>':'')+'</div><div class="dm-note">'+l.note+'</div>';
+ if(s.st===0){ if(!s.txt)h+='<button class="p" data-a="d" data-i="'+i+'">Draft with AI</button>';
+  else h+='<textarea data-i="'+i+'">'+s.txt+'</textarea><div class="dm-note">'+(autoOk?'Routine and low-value: eligible to auto-send.':'Needs approval: '+l.why)+'</div><button class="p" data-a="s" data-i="'+i+'">Approve &amp; send</button>';}
+ else if(s.st<2){h+='<div class="dm-note">Sent in '+s.t+'s (simulated).</div>'+(s.st===1.5?'<div class="dm-note">Simulated reply: "Yes please, let\\'s do it."</div><button class="p" data-a="w" data-i="'+i+'">Mark as won (+'+fmt(l.v)+')</button>':'');}
+ else h+='<div class="dm-note" style="color:#067647"><b>Won.</b> '+fmt(l.v)+' recovered after the rescue message.</div>';
+ h+='</div>'});document.getElementById('list').innerHTML=h;risk()}
+document.getElementById('list').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var i=+b.dataset.i,s=state[i];
+ if(b.dataset.a==='d'){s.txt=draft(L[i]);render();if(document.getElementById('auto').checked&&L[i].conf>=85&&L[i].v<=500)send(i,true)}
+ if(b.dataset.a==='s'){var t=document.querySelector('textarea[data-i="'+i+'"]');if(t)s.txt=t.value;send(i)}
+ if(b.dataset.a==='w')win(i)});
+document.getElementById('auto').addEventListener('change',function(){if(this.checked)L.forEach(function(l,i){var s=state[i];if(s&&s.txt&&s.st===0&&l.conf>=85&&l.v<=500)send(i,true)})});
+render()})()</script>`;
+  return layout({ title: 'Live Demo: Rescue 5 Overdue Leads | LeadRescue AI', desc: 'Try LeadRescue AI with five realistic overdue leads: AI drafting, one-tap approval and confidence-based auto-send. No signup.', path: '/demo', body });
 }
 
 function industry(slug) {
@@ -181,10 +237,12 @@ ${sampleDraft}${calc}
 
 export function mountLanding(app) {
   app.get('/', (_, res) => res.type('html').send(home()));
+  app.get('/demo', (_, res) => res.type('html').send(demo()));
+  app.get('/use/:slug', (req, res, next) => (USE_CASES[req.params.slug] ? res.type('html').send(useCase(req.params.slug)) : next()));
   app.get('/for/:slug', (req, res, next) => (INDUSTRIES[req.params.slug] ? res.type('html').send(industry(req.params.slug)) : next()));
   app.get('/robots.txt', (_, res) => res.type('text').send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /app/\n\nSitemap: ${SITE()}/sitemap.xml\n`));
   app.get('/sitemap.xml', (_, res) => {
-    const urls = ['/', ...Object.keys(INDUSTRIES).map(k => `/for/${k}`)];
+    const urls = ['/', '/demo', ...Object.keys(USE_CASES).map(k => `/use/${k}`), ...Object.keys(INDUSTRIES).map(k => `/for/${k}`)];
     res.type('xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map(u => `<url><loc>${SITE()}${u}</loc></url>`).join('')}</urlset>`);
   });
 }
