@@ -128,6 +128,11 @@ export async function migrate() {
     ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS baseline_response_hours NUMERIC;
     ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS ingest_token TEXT;
     ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS credits INT NOT NULL DEFAULT 0;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS digest_enabled BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS digest_hour INT NOT NULL DEFAULT 15;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS digest_last_sent DATE;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS fallback_enabled BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS fallback_minutes INT NOT NULL DEFAULT 2;
     CREATE UNIQUE INDEX IF NOT EXISTS workspaces_ingest_token_idx ON workspaces(ingest_token) WHERE ingest_token IS NOT NULL;
 
     -- Leads: provenance, response timing and attribution anchors.

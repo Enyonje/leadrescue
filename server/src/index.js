@@ -10,9 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { q, migrate } from './db.js';
 import { PLAN_LIMITS, STATUSES, decorate, aiMessage, channelFor, splitDraft, EMAIL_RE, digits } from './logic.js';
 import { sendMail } from './mail.js';
+import { sendDigests, sendDigestFor } from './digest.js';
+import { PRESETS, PRESET_COLUMNS } from './presets.js';
 import { mountLanding } from './landing.js';
 import { mountIngest, mountConnect } from './ingest.js';
-import { sendAndLog, queueFollowupSequence, deliverDraft, markLeadReplied, applyStatusChange, touchLeadAfterOutreach, createDraft, buildContext, getWorkspace, autoSendDue, autopilotScan } from './outreach.js';
+import { sendAndLog, queueFollowupSequence, deliverDraft, markLeadReplied, applyStatusChange, touchLeadAfterOutreach, createDraft, buildContext, getWorkspace, autoSendDue, autopilotScan, fallbackScan } from './outreach.js';
 import { computeStats, computeInsights, activityFeed } from './insights.js';
 
 const app = express();
@@ -212,13 +214,13 @@ app.post('/api/auth/reset', wrap(async (req, res) => {
 }));
 
 app.get('/api/me', auth, (req, res) => res.json(pub(req.user, req.workspace)));
-const SETTINGS_COLS = 'currency,followup_sequence_enabled,ai_tone,autosend_enabled,autosend_min_confidence,autosend_max_value,autosend_daily_cap,autopilot_cold_enabled,booking_url,baseline_response_hours,plan,credits';
+const SETTINGS_COLS = 'currency,followup_sequence_enabled,ai_tone,autosend_enabled,autosend_min_confidence,autosend_max_value,autosend_daily_cap,autopilot_cold_enabled,booking_url,baseline_response_hours,plan,credits,digest_enabled,digest_hour,fallback_enabled,fallback_minutes';
 app.get('/api/settings', auth, wrap(async (req, res) => { const r = await q(`SELECT ${SETTINGS_COLS} FROM workspaces WHERE id=$1`, [req.workspaceId]); res.json(r.rows[0] || { currency: 'USD', followup_sequence_enabled: false }); }));
 app.patch('/api/settings', auth, wrap(async (req, res) => {
   const b = req.body || {};
   const bool = k => typeof b[k] === 'boolean' ? b[k] : null;
   const int = (k, lo, hi) => b[k] === undefined || b[k] === null || b[k] === '' ? null : Math.min(hi, Math.max(lo, Math.round(Number(b[k])))) ;
-  const touchesAutonomy = ['autosend_enabled', 'autosend_min_confidence', 'autosend_max_value', 'autosend_daily_cap', 'autopilot_cold_enabled'].some(k => b[k] !== undefined);
+  const touchesAutonomy = ['autosend_enabled', 'autosend_min_confidence', 'autosend_max_value', 'autosend_daily_cap', 'autopilot_cold_enabled', 'fallback_enabled', 'fallback_minutes'].some(k => b[k] !== undefined);
   if (touchesAutonomy && !['owner', 'admin'].includes(req.workspaceRole)) return bad(res, 'Only owners and admins can change auto-send rules.', 403);
   const currency = ['KES', 'USD', 'GBP', 'EUR'].includes(b.currency) ? b.currency : null;
   const tone = typeof b.ai_tone === 'string' ? b.ai_tone.trim().slice(0, 300) : null;
@@ -231,6 +233,19 @@ app.patch('/api/settings', auth, wrap(async (req, res) => {
     autosend_daily_cap=COALESCE($7,autosend_daily_cap),autopilot_cold_enabled=COALESCE($8,autopilot_cold_enabled),booking_url=COALESCE($9,booking_url),
     baseline_response_hours=CASE WHEN $10::numeric IS NULL THEN baseline_response_hours WHEN $10::numeric<0 THEN NULL ELSE $10::numeric END WHERE id=$11`,
     [currency, bool('followup_sequence_enabled'), tone, bool('autosend_enabled'), int('autosend_min_confidence', 50, 100), maxVal, int('autosend_daily_cap', 0, 500), bool('autopilot_cold_enabled'), booking, baseline, req.workspaceId]);
+  await q(`UPDATE workspaces SET digest_enabled=COALESCE($1,digest_enabled),digest_hour=COALESCE($2,digest_hour),fallback_enabled=COALESCE($3,fallback_enabled),fallback_minutes=COALESCE($4,fallback_minutes) WHERE id=$5`,
+    [bool('digest_enabled'), int('digest_hour', 0, 23), bool('fallback_enabled'), int('fallback_minutes', 1, 60), req.workspaceId]);
+  const r = await q(`SELECT ${SETTINGS_COLS} FROM workspaces WHERE id=$1`, [req.workspaceId]); res.json(r.rows[0]);
+}));
+app.post('/api/digest/test', auth, wrap(async (req, res) => {
+  const ws = await getWorkspace(req.workspaceId);
+  try { await sendDigestFor(ws, req.user.email, { force: true }); res.json({ ok: true, sent_to: req.user.email }); } catch (e) { bad(res, e.message, 502); }
+}));
+app.get('/api/presets', auth, (req, res) => res.json(Object.entries(PRESETS).map(([id, p]) => ({ id, name: p.name, blurb: p.blurb, connect: p.connect }))));
+app.post('/api/presets/:id/apply', auth, wrap(async (req, res) => {
+  const p = PRESETS[req.params.id]; if (!p) return bad(res, 'Unknown preset', 404);
+  if (!['owner', 'admin'].includes(req.workspaceRole)) return bad(res, 'Only owners and admins can apply presets.', 403);
+  await q(`UPDATE workspaces SET ${PRESET_COLUMNS.map((c, i) => `${c}=$${i + 1}`).join(',')} WHERE id=$${PRESET_COLUMNS.length + 1}`, [...PRESET_COLUMNS.map(c => p.settings[c]), req.workspaceId]);
   const r = await q(`SELECT ${SETTINGS_COLS} FROM workspaces WHERE id=$1`, [req.workspaceId]); res.json(r.rows[0]);
 }));
 app.patch('/api/me', auth, wrap(async (req, res) => {
@@ -258,7 +273,7 @@ app.get('/api/workspaces', auth, wrap(async (req, res) => {
 }));
 app.post('/api/workspaces', auth, wrap(async (req, res) => {
   const name = String(req.body?.name || '').trim().slice(0, 80); if (!name) return bad(res, 'Workspace name required');
-  if (req.user.plan !== 'agency') return bad(res, 'Upgrade to Agency to create additional client workspaces.', 402);
+  if (!['business', 'agency'].includes(req.user.plan)) return bad(res, 'Upgrade to Business or Agency to create additional client workspaces.', 402);
   const owned = await q('SELECT COUNT(*)::int AS n FROM workspaces WHERE owner_user_id=$1',[req.user.id]);
   if (Number(owned.rows[0].n) >= 10) return bad(res, 'Agency plan supports up to 10 client workspaces.', 402);
   const { rows } = await q('INSERT INTO workspaces(name,owner_user_id,plan) VALUES($1,$2,$3) RETURNING *', [name, req.user.id, req.user.plan]);
@@ -645,9 +660,10 @@ export async function boot() {
   await withDbRetry(() => migrate(), 4, 500);
   const server = app.listen(port, host, () => console.log(`LeadRescue API listening on ${host}:${port}`));
   server.on('error', err => { console.error('LeadRescue HTTP server failed to bind:', err); process.exit(1); });
-  const tick = ms => setInterval(() => deliverScheduled().then(() => autoSendDue()).catch(e => console.error('Delivery worker:', e.message)), ms);
+  const tick = ms => setInterval(() => deliverScheduled().then(() => autoSendDue()).then(() => fallbackScan()).catch(e => console.error('Delivery worker:', e.message)), ms);
   tick(Number(process.env.WORKER_INTERVAL_MS) || 30000);
   setInterval(() => autopilotScan().catch(e => console.error('Autopilot scan:', e.message)), Number(process.env.AUTOPILOT_INTERVAL_MS) || 3600000);
+  setInterval(() => sendDigests().catch(e => console.error('Digest worker:', e.message)), Number(process.env.DIGEST_INTERVAL_MS) || 600000);
   return server;
 }
 

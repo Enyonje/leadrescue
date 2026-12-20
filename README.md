@@ -111,3 +111,29 @@ server/src/landing.js public SEO pages
 client/src/App.jsx    React application
 client/src/api.js     API client and workspace header
 ```
+
+## What's new: tiered autonomy, zero-friction ingestion, revenue proof
+
+**Fix:** the Action Center rendered blank because `App.jsx` had the `actions` tab but never rendered it. It is now a real page (review queue with confidence scores, Gone Cold, Scheduled, Activity) and shows onboarding when the workspace is empty. Fresh databases also failed to migrate (`ALTER TABLE workspaces` ran before `CREATE TABLE workspaces`); fixed.
+
+**Tiered autonomy** (Settings → Autonomy). Off by default. When on, each draft gets a 0-100 confidence score; routine, low-value replies above your threshold send automatically, everything else waits for one-tap approval with reasons shown. Hard blockers always force approval: lead value above your limit, complaint/dispute language, discounts/guarantees/legal wording, lead already replied, messaged in the last 12h, missing provider config, no credits, WhatsApp outside the 24h window without an approved template. Daily cap included. CSV imports never auto-send. Optional autopilot drafts nudges for leads silent 3+ days.
+
+**Ingestion** (Connect tab). Every workspace gets a secret token; webhook URLs live under `/api/ingest/<token>/`: `missed-call` (Twilio-style callbacks), `form`, `email` (forward/BCC; Resend/Postmark/Mailgun/SendGrid shapes), `lead` (Zapier/Make), `whatsapp` (Cloud API, HMAC verified, each workspace connects its own number), `meta` (Lead Ads, fetched via Graph API), `shopify` (HMAC verified; abandoned checkouts are held, paid orders mark the lead won). HubSpot and Pipedrive (token) enrich drafts with the real deal stage and can import stalled deals. Credentials are AES-256-GCM encrypted (`CONNECTOR_SECRET`, defaults to `JWT_SECRET`). Gmail/Outlook OAuth is not included; email forwarding/BCC covers it without an OAuth app.
+
+**Context.** Drafts use the last 5 messages, cart contents, form text and CRM deal stage, and the AI prompt forbids inventing prices or promises.
+
+**Attribution.** A reply, booking or win counts only if it happens after a LeadRescue-assisted message. Dashboard: live recovered-revenue counter, in-play revenue, ROI multiple, response time before/after (median), rescue funnel, and which channel leaks the most.
+
+**Pricing tier.** "Pay-as-you-recover": no subscription, 10 free credits, 1 credit per message actually sent (refunded on failure), packs via Paddle one-time prices (`PADDLE_PRICE_CREDITS_25/100/300`).
+
+**SEO.** `client/vercel.json` previously rewrote `/`, `/for/*`, `/sitemap.xml` to the SPA shell. It now proxies them to the server-rendered pages, plus `/demo` (interactive sandbox) and `/use/*`.
+
+Tests: `cd server && npm test` (set `DATABASE_URL` to a scratch Postgres to include the integration flows).
+
+## What's new in v3: pricing, daily digest, channel fallback, presets, acquisition pages
+
+- **Pricing is now one set everywhere:** Starter $9 (100 leads), Growth $19 (500), Business $49 (2,500, can create client workspaces), Agency $99 (2,500, up to 10 client workspaces). Plans differ by lead limit and workspaces only; every feature is included. `pro` is kept as a hidden legacy alias of Business. Create four Paddle prices to match and set `PADDLE_PRICE_STARTER/GROWTH/BUSINESS/AGENCY`.
+- **Daily win digest** (Settings → Autonomy): one email per workspace per UTC day at or after the chosen hour, covering the last 24h (sent, replies, bookings and wins after a rescue message, revenue recovered, drafts awaiting approval). Skipped on days with no activity. Requires `RESEND_API_KEY`; there is a "Send me a test digest" button. SMS is not included (it needs an SMS provider). Worker interval: `DIGEST_INTERVAL_MS` (default 10 min).
+- **Email to WhatsApp fallback:** forms, Shopify checkouts and Meta lead ads now keep the phone number as `alt_phone` when an email is the primary contact. If the emailed lead has not replied within N minutes (default 2), one WhatsApp draft is created. It uses the normal confidence and blocker rules, so it usually waits in the approval queue (recent-contact and WhatsApp-template rules apply).
+- **Industry presets:** local service (missed-call text-back), e-commerce (abandoned cart), agency (inbound qualifier). They set tone, thresholds, fallback and digest. They never turn auto-send on.
+- **Acquisition pages:** hero URL box, `/vs/podium|chili-piper|intercom`, `/for/shopify`, `/for/dental-clinics`, `/tools/lost-revenue-calculator`, `/tools/speed-to-lead-grader`. Fill in verified competitor facts before publishing.

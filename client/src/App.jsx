@@ -10,9 +10,10 @@ import { RevenueHero, Diagnostics } from './Insights.jsx';
 const STATUSES = ['new', 'contacted', 'quote sent', 'meeting booked', 'won', 'lost'];
 const PLANS = [
   { id: 'free', name: 'Free', price: 0, note: '10 leads, basic follow-ups' },
-  { id: 'growth', name: 'Growth', price: 29, note: '500 leads · AI follow-up drafts · unlimited WhatsApp Web & email drafts' },
-  { id: 'pro', name: 'Pro', price: 79, note: '2,500 leads · priority pipeline · scheduled email & WhatsApp follow-ups' },
-  { id: 'agency', name: 'Agency', price: 199, note: 'Up to 10 client workspaces · team access · shared pipeline' },
+  { id: 'starter', name: 'Starter', price: 9, note: '100 leads · every feature included' },
+  { id: 'growth', name: 'Growth', price: 19, note: '500 leads · every feature included' },
+  { id: 'business', name: 'Business', price: 49, note: '2,500 leads · client workspaces' },
+  { id: 'agency', name: 'Agency', price: 99, note: '2,500 leads · up to 10 client workspaces · team access' },
 ];
 
 export default function App() {
@@ -313,7 +314,7 @@ function Agency({ user, workspaces, reload, switchWorkspace }) {
   return <>
     <h2>Agency workspaces</h2><p className="mut">Manage separate client workspaces. Members only see workspaces they belong to.</p>
     <div className="card"><h3>Your workspaces</h3><button onClick={async()=>{try{const r=await fetch('/api/reports/pipeline.csv',{headers:{Authorization:'Bearer '+tok.get(),...(workspace.get()?{'X-Workspace-Id':workspace.get()}:{})}});if(!r.ok)throw new Error('Could not export report');const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='pipeline-report.csv';a.click();URL.revokeObjectURL(url);}catch(e){setNotice(e.message);}}}>Export white-label pipeline report (CSV)</button>{workspaces.map(w => <div className="row" key={w.id} style={{ marginTop: 8 }}><div><b>{w.name}</b><div className="mut small">{w.plan} · {w.role}</div></div><button className={w.id === user.workspace.id ? 'p' : ''} onClick={() => switchWorkspace(w.id)}>{w.id === user.workspace.id ? 'Current' : 'Switch workspace'}</button></div>)}</div>
-    <div className="grid2" style={{ marginTop: 14 }}><div className="card"><h3>Create workspace</h3><p className="mut small">Requires Business or Agency subscription.</p><label>Workspace / client name</label><input value={name} onChange={e => setName(e.target.value)} placeholder="Client company" /><p><button className="p" onClick={create}>Create workspace</button></p></div>
+    <div className="grid2" style={{ marginTop: 14 }}><div className="card"><h3>Create workspace</h3><p className="mut small">Requires a Business or Agency subscription.</p><label>Workspace / client name</label><input value={name} onChange={e => setName(e.target.value)} placeholder="Client company" /><p><button className="p" onClick={create}>Create workspace</button></p></div>
       <div className="card"><h3>Invite a teammate</h3><label>Email address</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="teammate@example.com" /><label>Role</label><select value={role} onChange={e => setRole(e.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select><p><button className="p" onClick={invite}>Send invitation</button></p></div></div>
     <h2>Current workspace members</h2><div className="card">{members.map(m => <div className="row" key={m.id}><div>{m.email}<div className="mut small">{m.role}</div></div>{m.id !== user.id && user.workspace.role === 'owner' && <button onClick={() => remove(m.id)}>Remove</button>}</div>)}{!members.length && <span className="mut">No members found.</span>}</div>
     {notice && <p className="late">{notice}</p>}

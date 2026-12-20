@@ -1,6 +1,6 @@
 export const PLAN_LIMITS = { free: 10, payg: 200, starter: 100, growth: 500, pro: 2500, business: 2500, agency: 2500 };
 // Monthly list price (USD) per plan, used only for the ROI multiple on the dashboard.
-export const PLAN_PRICES = { free: 0, payg: 0, starter: 9, growth: 29, pro: 79, business: 49, agency: 199 };
+export const PLAN_PRICES = { free: 0, payg: 0, starter: 9, growth: 19, pro: 49, business: 49, agency: 99 };
 export const STATUSES = ['new', 'contacted', 'quote sent', 'meeting booked', 'won', 'lost'];
 export const daysSince = d => Math.max(0, Math.floor((Date.now() - new Date(d)) / 864e5));
 export const isOpen = l => l.status !== 'won' && l.status !== 'lost';

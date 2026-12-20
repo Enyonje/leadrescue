@@ -81,15 +81,16 @@ const FAQ = [
   ['Do I need to connect a heavy CRM or inbox first?', 'No. Start by forwarding or BCC-ing email, pasting a webhook URL into your website form or phone system, or importing a CSV. HubSpot, Pipedrive, Shopify, Meta Lead Ads and the WhatsApp Cloud API connect with a token and no code.'],
   ['How do you prove ROI?', 'A win only counts as recovered revenue if it happens after a message LeadRescue helped send. The dashboard shows recovered revenue, revenue still in play, response time before and after, and which channel leaks the most warm deals.'],
   ['Is this the same as other products called Lead Rescue?', 'No. Several unrelated tools share the name, for example for HVAC contractors or car dealerships. LeadRescue AI by Nexus Core is built specifically for WhatsApp-first and email revenue recovery for service businesses, agencies and online shops.'],
-  ['Is there a free plan, and a no-subscription option?', 'Yes to both. Free includes 10 leads. Pay-as-you-recover has no monthly fee: start with 10 free credits and buy packs only when you need them, with one credit per message sent. Paid plans start at $29 per month.'],
+  ['Is there a free plan, and a no-subscription option?', 'Yes to both. Free includes 10 leads. Pay-as-you-recover has no monthly fee: start with 10 free credits and buy packs only when you need them, with one credit per message sent. Paid plans start at $9 per month.'],
 ];
 
 const PLANS = [
   ['Free', 0, '10 leads · AI drafts & 1-tap approval'],
   ['Pay-as-you-recover', 0, 'No monthly fee · 10 free credits · 1 credit per message sent · packs from $9'],
-  ['Growth', 29, '500 leads · auto-send rules · missed-call, form & WhatsApp triggers'],
-  ['Pro', 79, '2,500 leads · Shopify, Meta Lead Ads & CRM connectors · scheduled sequences'],
-  ['Agency', 199, 'Up to 10 client workspaces · team access · shared pipeline'],
+  ['Starter', 9, '100 leads · every feature included'],
+  ['Growth', 19, '500 leads · every feature included'],
+  ['Business', 49, '2,500 leads · client workspaces'],
+  ['Agency', 99, '2,500 leads · up to 10 client workspaces · team access'],
 ];
 
 const USE_CASES = {
@@ -119,7 +120,7 @@ function layout({ title, desc, path, body, ld = [] }) {
 ${ld.map(o => `<script type="application/ld+json">${JSON.stringify(o)}</script>`).join('\n')}<style>${css}</style></head><body>
 <header><div class="w"><a class="logo" href="/">Lead<span>Rescue</span> AI</a><nav><a href="/#pricing">Pricing</a><a href="/app/">Log in</a></nav></div></header>
 <main>${body}</main>
-<footer><div class="w"><p><a href="/">Home</a>${Object.entries(INDUSTRIES).map(([k, v]) => `<a href="/for/${k}">${v.name}</a>`).join('')}</p><p>© ${new Date().getFullYear()} LeadRescue AI</p></div></footer></body></html>`;
+<footer><div class="w"><p><a href="/">Home</a>${Object.entries(INDUSTRIES).map(([k, v]) => `<a href="/for/${k}">${v.name}</a>`).join('')}${Object.entries(COMPETITORS).map(([k, v]) => `<a href="/vs/${k}">vs ${v.name}</a>`).join('')}<a href="/tools/lost-revenue-calculator">Revenue calculator</a><a href="/tools/speed-to-lead-grader">Speed grader</a></p><p>© ${new Date().getFullYear()} LeadRescue AI</p></div></footer></body></html>`;
 }
 
 const calc = `<div class="calc" id="calc"><h2 style="margin-top:0">Free quote-leak calculator</h2><div class="r">
@@ -134,13 +135,15 @@ const features = [
   ['Tiered autonomy', 'Auto-send routine, low-risk replies. Pause high-ticket or sensitive leads in a one-tap approval queue.'],
   ['Speed-to-lead triggers', 'Missed calls, web forms, WhatsApp and email enquiries get a context-aware reply in seconds.'],
   ['Zero-friction capture', 'WhatsApp Cloud API, email forwarding, Meta Lead Ads, Shopify, HubSpot and Pipedrive. No copy-paste.'],
+  ['Daily win digest', 'One email each morning: messages sent, replies, calls booked, revenue recovered and drafts waiting for you.'],
+  ['Channel fallback', 'No reply to the email in a couple of minutes? A WhatsApp follow-up is drafted for the same lead.'],
   ['Recovered revenue counter', 'Every win after a rescue message is attributed, so you can see what LeadRescue paid back.'],
 ];
 
 function home() {
   const body = `<div class="w"><section class="hero"><h1>Recover the revenue hiding in unanswered WhatsApp and email leads</h1>
 <p>LeadRescue AI answers missed calls, forms and enquiries in seconds, rescues quotes that went quiet, and shows the exact revenue it brought back.</p>
-<a class="btn" href="/demo">Try the live demo, no signup</a> <a class="btn" style="background:#fff;color:#0f766e;border:1px solid #0f766e" href="/app/">Start free</a>
+<form action="/demo" method="get" style="display:flex;gap:8px;max-width:560px;margin:0 auto 14px;flex-wrap:wrap"><input name="url" placeholder="yourbusiness.com" aria-label="Your website" style="flex:1;min-width:200px;padding:12px;border:1px solid #d0d5dd;border-radius:10px;font:inherit"><button class="btn" style="border:0;cursor:pointer;font:inherit;font-weight:600">Test it on my business</button></form> <a class="btn" style="background:#fff;color:#0f766e;border:1px solid #0f766e" href="/app/">Start free</a>
 <span class="sub-cta">Free for 10 leads · Or pay-as-you-recover with no monthly fee · Nothing sends without your say-so unless you switch auto-send on</span></section>
 <div class="g">${features.map(f => `<div class="c"><h3>${f[0]}</h3>${f[1]}</div>`).join('')}</div>
 <h2>How it works</h2><ol><li><b>Capture.</b> Missed calls, web forms, WhatsApp, email, Meta lead ads and Shopify checkouts flow in on their own.</li><li><b>Reply in seconds.</b> The AI drafts a message using the last messages, deal stage or cart contents. Routine ones can send themselves, big ones wait for one tap.</li><li><b>Prove it.</b> Replies, bookings and wins after a rescue are attributed to dollars (or shillings) on your dashboard.</li></ol>
@@ -191,9 +194,10 @@ function demo() {
 .dm-ok{background:#dcfae6;color:#067647}.dm-warn{background:#fef0c7;color:#93370d}.dm-card textarea{width:100%;min-height:110px;margin-top:10px;font:15px/1.5 inherit;border:1px solid #d0d5dd;border-radius:8px;padding:10px}
 .dm-card button{font:inherit;font-weight:600;border-radius:8px;padding:8px 14px;border:1px solid #0f766e;background:#fff;color:#0f766e;cursor:pointer;margin:8px 8px 0 0}.dm-card button.p{background:#0f766e;color:#fff}.dm-note{font-size:14px;color:#475467;margin-top:8px}</style>
 <script>(function(){
-var L=${JSON.stringify(leads)};var rec=0,state={};
+var L=${JSON.stringify(leads)};var rec=0,state={};var BIZ='Acme',HOST='acme.example';try{var q=new URLSearchParams(location.search).get('url')||'';if(q){var uu=new URL(/^https?:/.test(q)?q:'https://'+q);HOST=uu.hostname.replace(/^www\\./,'');BIZ=HOST.split('.')[0];BIZ=BIZ.charAt(0).toUpperCase()+BIZ.slice(1)}}catch(e){}
 var fmt=function(n){return '$'+Math.round(n).toLocaleString()};
-function draft(l){var f=l.n.split(' ')[0];
+function draft(l){return draft0(l).replace(/Acme/g,BIZ).replace('acme.example',HOST)}
+function draft0(l){var f=l.n.split(' ')[0];
  if(l.ch==='whatsapp')return 'Hi '+f+', it\\'s Acme. '+(l.n==='Amina Hassan'?'Yes, Thursday is still open for the site visit. Want me to lock in 10am? You can pick a time here: acme.example/book':'Following up on your question about the '+(l.v>500?'premium package. Happy to walk you through payment options. Would a quick call today suit you?':'order.'));
  if(l.n==='Alex Morgan')return 'Subject: Your revised proposal\\n\\nHi Alex,\\n\\nFollowing up on the revised fit-out proposal. If anything about scope or timing needs changing to deliver before month end, tell me and I will update it today.\\n\\nWould you like to go ahead?\\n\\nBest regards,\\nAcme';
  if(l.n==='Daniel Kim')return 'Subject: Pricing and timeline\\n\\nHi Daniel,\\n\\nThanks for the referral. I have your pricing and an implementation timeline ready. Can I send them over, or would a 15-minute call be easier?\\n\\nBest regards,\\nAcme';
@@ -235,14 +239,53 @@ ${sampleDraft}${calc}
   });
 }
 
+const COMPETITORS = {
+  podium: { name: 'Podium', built: 'a messaging and reviews suite for local businesses', pricing: 'Check their site for current pricing; sales-led onboarding is common in this category.' },
+  'chili-piper': { name: 'Chili Piper', built: 'inbound lead routing and meeting booking for sales teams', pricing: 'Check their site for current pricing; demo-led buying is common in this category.' },
+  intercom: { name: 'Intercom', built: 'a customer messaging platform for support and engagement', pricing: 'Check their site for current pricing; usage-based add-ons are common in this category.' },
+};
+INDUSTRIES.shopify = { name: 'Shopify stores', h1: 'Recover abandoned checkouts and pre-sale questions on WhatsApp and email', intro: 'Connect Shopify with a signed webhook. Abandoned checkouts become leads with the exact cart, and a paid order closes the loop as recovered revenue.', pains: ['Abandoned checkouts nobody follows up on', 'Sizing and shipping questions that go unanswered overnight', 'No proof of which reminders actually brought a sale back'] };
+INDUSTRIES['dental-clinics'] = { name: 'Dental clinics', h1: 'Answer missed calls and booking enquiries before the patient calls the next clinic', intro: 'Patients who reach voicemail often try another clinic. A fast check-in with a booking link keeps the appointment with you.', pains: ['Missed calls during procedures and lunch breaks', 'Enquiries sent after hours that wait until morning', 'Quotes for treatment plans that go quiet'] };
+
+function vs(slug) {
+  const c = COMPETITORS[slug];
+  const rows = [
+    ['Try before you commit', 'Live sandbox with no signup, plus 10 free leads', 'Check ' + c.name + "'s current trial or demo process"],
+    ['Primary channels', 'WhatsApp and email, plus missed-call, form, Shopify and Meta Lead Ads triggers', 'Check ' + c.name + "'s supported channels"],
+    ['Who approves messages', 'You, by one tap, or automatic above a confidence score you set', 'Varies by plan and product'],
+    ['Revenue proof', 'Wins count only after a LeadRescue-assisted message', 'Check ' + c.name + "'s reporting"],
+    ['Pricing model', 'Free tier, pay-as-you-recover credits, or monthly plans', c.pricing],
+  ];
+  const body = '<div class="w"><section class="hero"><h1>LeadRescue AI vs ' + c.name + ': recover leads without a long setup</h1><p>' + c.name + ' is ' + c.built + '. LeadRescue AI does one job: reply to missed and quiet leads fast and prove the revenue it recovers.</p><a class="btn" href="/demo">Try the live demo</a></section>' +
+    '<div style="overflow-x:auto"><table class="cmp"><tr><th></th><th>LeadRescue AI</th><th>' + c.name + '</th></tr>' + rows.map(r => '<tr><td><b>' + r[0] + '</b></td><td>' + r[1] + '</td><td>' + r[2] + '</td></tr>').join('') + '</table></div>' +
+    '<p class="sub-cta">Competitor details change often. Verify them on ' + c.name + "'s own website before you decide.</p>" +
+    '<p style="text-align:center;margin-top:32px"><a class="btn" href="/app/">Start free</a></p></div><style>.cmp{width:100%;border-collapse:collapse;margin-top:8px}.cmp th,.cmp td{border:1px solid #e3e6ec;padding:10px;text-align:left;font-size:15px;vertical-align:top}.cmp th{background:#f7f8fa}</style>';
+  return layout({ title: 'LeadRescue AI vs ' + c.name + ' | Lead Follow-Up Comparison', desc: 'Compare LeadRescue AI with ' + c.name + ' on setup, channels, approvals and revenue proof.', path: '/vs/' + slug, body });
+}
+
+const TOOLS = {
+  'lost-revenue-calculator': { h1: 'Lost revenue calculator: what slow replies cost you each month', intro: 'Enter your lead volume, deal value and how often leads get no reply. Everything runs in your browser.', script: 'function f(){var v=function(i){return +document.getElementById(i).value||0};var m=v("a")*v("b")/100*v("c")*v("d")/100;document.getElementById("o").textContent="$"+Math.round(m).toLocaleString()+" per month, $"+Math.round(m*12).toLocaleString()+" per year"}' },
+  'speed-to-lead-grader': { h1: 'Speed-to-lead grader: how fast do you reply to new leads?', intro: 'Enter your typical first-reply time. You get a grade based on the general finding that conversion falls sharply as response time grows. This is a rough guide, not a measurement of your site.', script: 'function f(){var m=(+document.getElementById("a").value||0)*(document.getElementById("u").value==="h"?60:1);var g=m<=5?"A: excellent":m<=30?"B: good":m<=120?"C: leaking leads":m<=1440?"D: most warm leads cool off":"F: leads are going elsewhere";document.getElementById("o").textContent=g}' },
+};
+function tool(slug) {
+  const t = TOOLS[slug];
+  const inputs = slug === 'speed-to-lead-grader'
+    ? '<label>Typical first reply time<input id="a" type="number" value="4"></label><label>Unit<select id="u" style="width:100%;padding:9px;margin-top:4px"><option value="h">hours</option><option value="m">minutes</option></select></label>'
+    : '<label>Leads per month<input id="a" type="number" value="80"></label><label>% getting no timely reply<input id="b" type="number" value="35"></label><label>Average deal value ($)<input id="c" type="number" value="300"></label><label>Close rate on replied leads (%)<input id="d" type="number" value="20"></label>';
+  const body = '<div class="w"><section class="hero"><h1>' + t.h1 + '</h1><p>' + t.intro + '</p></section><div class="calc" id="calc"><div class="r">' + inputs + '</div><p>Result: <span class="big" id="o"></span></p><a class="btn" href="/demo">See how LeadRescue AI closes the gap</a></div></div><script>' + t.script + ';document.querySelectorAll("#calc input,#calc select").forEach(function(i){i.addEventListener("input",f)});f()</script>';
+  return layout({ title: t.h1.split(':')[0] + ' | LeadRescue AI', desc: t.intro.slice(0, 155), path: '/tools/' + slug, body });
+}
+
 export function mountLanding(app) {
+  app.get("/vs/:slug", (req, res, next) => (COMPETITORS[req.params.slug] ? res.type("html").send(vs(req.params.slug)) : next()));
+  app.get("/tools/:slug", (req, res, next) => (TOOLS[req.params.slug] ? res.type("html").send(tool(req.params.slug)) : next()));
   app.get('/', (_, res) => res.type('html').send(home()));
   app.get('/demo', (_, res) => res.type('html').send(demo()));
   app.get('/use/:slug', (req, res, next) => (USE_CASES[req.params.slug] ? res.type('html').send(useCase(req.params.slug)) : next()));
   app.get('/for/:slug', (req, res, next) => (INDUSTRIES[req.params.slug] ? res.type('html').send(industry(req.params.slug)) : next()));
   app.get('/robots.txt', (_, res) => res.type('text').send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /app/\n\nSitemap: ${SITE()}/sitemap.xml\n`));
   app.get('/sitemap.xml', (_, res) => {
-    const urls = ['/', '/demo', ...Object.keys(USE_CASES).map(k => `/use/${k}`), ...Object.keys(INDUSTRIES).map(k => `/for/${k}`)];
+    const urls = ['/', '/demo', ...Object.keys(COMPETITORS).map(k => `/vs/${k}`), ...Object.keys(TOOLS).map(k => `/tools/${k}`), ...Object.keys(USE_CASES).map(k => `/use/${k}`), ...Object.keys(INDUSTRIES).map(k => `/for/${k}`)];
     res.type('xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map(u => `<url><loc>${SITE()}${u}</loc></url>`).join('')}</urlset>`);
   });
 }

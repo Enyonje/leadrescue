@@ -272,3 +272,25 @@ export async function autopilotScan({ perWorkspace = 10 } = {}) {
   }
   return drafted;
 }
+
+/**
+ * Channel fallback: if an email rescue message got no reply within the workspace's window and the lead also gave a phone number,
+ * draft a WhatsApp follow-up once. It goes through the normal confidence and blocker rules, so it auto-sends only when those allow it
+ * (recent-contact and WhatsApp-template blockers usually send it to the one-tap approval queue instead).
+ */
+export async function fallbackScan({ perRun = 20 } = {}) {
+  const { rows } = await q(`SELECT l.* FROM leads l JOIN workspaces w ON w.id=l.workspace_id
+    WHERE w.fallback_enabled AND l.rescue_channel='email' AND l.rescue_sent_at IS NOT NULL
+    AND l.rescue_sent_at < now()-make_interval(mins => w.fallback_minutes) AND l.rescue_sent_at > now()-interval '1 day'
+    AND l.replied_at IS NULL AND NOT l.opted_out AND l.status NOT IN ('won','lost')
+    AND COALESCE(l.context->>'alt_phone','')<>'' AND l.context->>'fallback_done' IS NULL ORDER BY l.rescue_sent_at LIMIT $1`, [perRun]);
+  let made = 0;
+  for (const lead of rows) {
+    const claim = await q(`UPDATE leads SET context=jsonb_set(context,'{fallback_done}','true') WHERE id=$1 AND context->>'fallback_done' IS NULL RETURNING id`, [lead.id]);
+    if (!claim.rowCount) continue;
+    const ws = await getWorkspace(lead.workspace_id);
+    const r = await createDraft({ ws, lead: { ...lead, contact: lead.context.alt_phone }, trigger: 'followup', channel: 'whatsapp' });
+    if (r.draft_id) made++;
+  }
+  return made;
+}

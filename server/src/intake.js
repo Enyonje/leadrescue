@@ -38,13 +38,15 @@ export async function processMissedCall(ws, p) {
   return finish(ws, up, 'missed_call', { channel: 'whatsapp' });
 }
 
+const alt = (email, phone, contact) => (channelFor(contact) === 'email' && digits(phone).length >= 8 ? { alt_phone: normalizeContact(phone) } : {});
+
 export async function processForm(ws, p) {
   const email = firstOf(p.email, p.Email, p.e_mail), phone = firstOf(p.phone, p.Phone, p.phone_number, p.mobile, p.tel);
   const contact = pickContact({ email, phone });
   const name = clip(firstOf(p.name, p.full_name, p.fullname, [p.first_name, p.last_name].filter(Boolean).join(' ')), 120);
   const message = clip(firstOf(p.message, p.comments, p.comment, p.enquiry, p.inquiry, p.details), 1000);
   const up = await upsertLead(ws, { contact, name: name || 'Web enquiry', value: Number(p.value) || 0, source: p.source ? clip(p.source, 40) : 'web_form',
-    notes: message ? `Web form: ${message}` : 'Web form enquiry', context: { form: { message, page: clip(p.page || p.url, 300) } } });
+    notes: message ? `Web form: ${message}` : 'Web form enquiry', context: { ...alt(email, phone, contact), form: { message, page: clip(p.page || p.url, 300) } } });
   if (up.lead && message) await recordMessage({ workspaceId: ws.id, leadId: up.lead.id, direction: 'in', channel: channelFor(contact) || 'email', body: message });
   return finish(ws, up, 'web_form');
 }
@@ -143,7 +145,7 @@ export async function processShopifyCheckout(ws, p, { delayMinutes = 60 } = {}) 
   const existing = await findLead(ws.id, contact);
   const alreadyHandled = existing?.context?.cart?.token === token && existing.context.cart.drafted;
   const up = await upsertLead(ws, { contact, name: clip(name, 120) || 'Online shopper', value: total, source: 'shopify', external_id: token, received_at: p.created_at,
-    notes: `Abandoned checkout: ${items.slice(0, 3).join(', ')}`, context: { cart: { token, items, total, currency: p.presentment_currency || p.currency || 'USD', url: p.abandoned_checkout_url || '', drafted: !!alreadyHandled } } });
+    notes: `Abandoned checkout: ${items.slice(0, 3).join(', ')}`, context: { ...alt(firstOf(p.email, cust.email), firstOf(p.phone, cust.phone, p.billing_address?.phone, p.shipping_address?.phone), contact), cart: { token, items, total, currency: p.presentment_currency || p.currency || 'USD', url: p.abandoned_checkout_url || '', drafted: !!alreadyHandled } } });
   if (alreadyHandled || up.limited || up.invalid) return alreadyHandled ? { ok: true, lead_id: up.lead?.id, ignored: 'already_drafted' } : finish(ws, up, 'x');
   const out = await finish(ws, up, 'abandoned_checkout', { sendAfter: new Date(Date.now() + delayMinutes * 60000).toISOString() });
   if (out.draft?.draft_id) await q(`UPDATE leads SET context=jsonb_set(context,'{cart,drafted}','true') WHERE id=$1`, [up.lead.id]);
@@ -172,7 +174,7 @@ export async function processMetaLead(ws, lead) {
   const name = firstOf(f.full_name, [f.first_name, f.last_name].filter(Boolean).join(' '));
   const extras = Object.entries(f).filter(([k]) => !['email', 'phone_number', 'phone', 'full_name', 'first_name', 'last_name'].includes(k)).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join('; ');
   const up = await upsertLead(ws, { contact, name: clip(name, 120) || 'Lead ad contact', source: 'meta_lead_ads', external_id: lead.id ? `meta:${lead.id}` : null, received_at: lead.created_time,
-    notes: extras ? `Lead ad answers: ${clip(extras, 400)}` : 'Meta lead ad', context: { form: { message: clip(extras, 400) } } });
+    notes: extras ? `Lead ad answers: ${clip(extras, 400)}` : 'Meta lead ad', context: { ...alt(f.email, firstOf(f.phone_number, f.phone, f.whatsapp_number), contact), form: { message: clip(extras, 400) } } });
   return finish(ws, up, 'meta_lead_ad');
 }
 

@@ -5,6 +5,8 @@
     { "source": "/demo", "destination": "https://leadrescue.onrender.com/demo" },
     { "source": "/use/:slug", "destination": "https://leadrescue.onrender.com/use/:slug" },
     { "source": "/for/:slug", "destination": "https://leadrescue.onrender.com/for/:slug" },
+    { "source": "/vs/:slug", "destination": "https://leadrescue.onrender.com/vs/:slug" },
+    { "source": "/tools/:slug", "destination": "https://leadrescue.onrender.com/tools/:slug" },
     { "source": "/sitemap.xml", "destination": "https://leadrescue.onrender.com/sitemap.xml" },
     { "source": "/robots.txt", "destination": "https://leadrescue.onrender.com/robots.txt" },
     { "source": "/app/assets/:path*", "destination": "/assets/:path*" },
