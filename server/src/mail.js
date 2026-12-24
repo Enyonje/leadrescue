@@ -1,10 +1,10 @@
 // Resend transactional email transport. A missing key is a hard error for sends (never fake success).
-export async function sendMail(to, subject, html, text) {
+export async function sendMail(to, subject, html, text, { headers, replyTo } = {}) {
   const key = process.env.RESEND_API_KEY;
   if (!key) throw new Error('Email sending is not configured. Add RESEND_API_KEY and verify MAIL_FROM.');
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: process.env.MAIL_FROM || 'LeadRescue <onboarding@resend.dev>', to: [to], subject, html, text }),
+    body: JSON.stringify({ from: process.env.MAIL_FROM || 'LeadRescue <onboarding@resend.dev>', to: [to], subject, html, text, ...(headers ? { headers } : {}), ...(replyTo ? { reply_to: replyTo } : {}) }),
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(`Resend ${r.status}: ${data.message || JSON.stringify(data)}`);

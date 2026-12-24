@@ -10,6 +10,8 @@ import SalesProspects from './SalesProspects.jsx';
 import RevenueDashboard from './RevenueDashboard.jsx';
 import Installations from './Installations.jsx';
 import SalesKit from './SalesKit.jsx';
+import GettingStarted from './GettingStarted.jsx';
+import Autopilot from './Autopilot.jsx';
 
 const STATUSES = ['new', 'contacted', 'quote sent', 'meeting booked', 'won', 'lost'];
 const PLANS = [
@@ -36,7 +38,9 @@ export default function App() {
   if (!ready) return <p className="center">Loading…</p>;
   if (!user) return <Auth onAuth={(t, u) => { tok.set(t); workspace.set(u.workspace?.id); setUser(u); }} />;
 
-  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['sales', 'Sales Pipeline'], ['revenue', 'Revenue'], ['installations', 'Onboarding'], ['saleskit', 'Sales Kit'], ['actions', 'Action Center'], ['connect', 'Connect'], ['agency', 'Agency'], ['price', 'Pricing'], ['settings','Settings']];
+  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['autopilot', 'Autopilot'], ['sales', 'Sales Pipeline'], ['revenue', 'Revenue'], ['installations', 'Onboarding'], ['saleskit', 'Sales Kit'], ['actions', 'Action Center'], ['connect', 'Connect'], ['agency', 'Agency'], ['price', 'Pricing'], ['settings','Settings']];
+  const OPERATOR_ONLY = ['autopilot', 'sales', 'revenue', 'installations', 'saleskit'];
+  const visibleTabs = tabs.filter(([k]) => user.is_operator || !OPERATOR_ONLY.includes(k));
   const logout = () => { tok.set(null); workspace.set(null); setUser(null); setWorkspaces([]); };
   const refreshUser = () => api('/me').then(setUser);
   const switchWorkspace = async id => { workspace.set(id); const u = await api('/me'); setUser(u); setView('dash'); };
@@ -46,17 +50,18 @@ export default function App() {
       <header>
         <div className="logo">Lead<span>Rescue</span> AI <small className="mut">· {user.workspace?.name || user.biz}</small></div>
         <nav>
-          {tabs.map(([k, v]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => setView(k)}>{v}</button>)}
+          {visibleTabs.map(([k, v]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => setView(k)}>{v}</button>)}
           <button onClick={logout}>Log out</button>
         </nav>
       </header>
       <main>
         {view === 'dash' && <Dashboard key={user.workspace?.id} user={user} setUser={setUser} go={setView} />}
         {view === 'leads' && <Leads key={user.workspace?.id} user={user} go={setView} />}
-        {view === 'sales' && <SalesProspects key={user.workspace?.id} />}
-        {view === 'revenue' && <RevenueDashboard key={user.workspace?.id} />}
-        {view === 'installations' && <Installations key={user.workspace?.id} />}
-        {view === 'saleskit' && <SalesKit key={user.workspace?.id} />}
+        {view === 'autopilot' && user.is_operator && <Autopilot key={user.workspace?.id} />}
+        {view === 'sales' && user.is_operator && <SalesProspects key={user.workspace?.id} />}
+        {view === 'revenue' && user.is_operator && <RevenueDashboard key={user.workspace?.id} />}
+        {view === 'installations' && user.is_operator && <Installations key={user.workspace?.id} />}
+        {view === 'saleskit' && user.is_operator && <SalesKit key={user.workspace?.id} />}
         {view === 'actions' && <ActionCenter key={user.workspace?.id} FollowUps={FollowUps} go={setView} />}
         {view === 'connect' && <Connect key={user.workspace?.id} />}
         {view === 'follow' && <FollowUps key={user.workspace?.id} />}
@@ -108,7 +113,7 @@ function Auth({ onAuth }) {
         if (invite) { await api('/workspaces/accept-invite', { method: 'POST', body: { token: invite } }); history.replaceState(null, '', location.pathname); }
         onAuth(d.token, d.user);
       } else {
-        const d = await api(`/auth/${mode}`, { method: 'POST', body: f });
+        const d = await api(`/auth/${mode}`, { method: 'POST', body: mode === 'register' ? { ...f, ref: new URLSearchParams(location.search).get('ref') } : f });
         workspace.set(null); tok.set(d.token);
         const invite = new URLSearchParams(location.search).get('invite');
         if (invite) { await api('/workspaces/accept-invite', { method: 'POST', body: { token: invite } }); history.replaceState(null, '', location.pathname); }
@@ -156,8 +161,8 @@ function Dashboard({ user, setUser, go }) {
   ];
   return (
     <>
+      <GettingStarted go={go} />
       <RevenueHero initial={s} onStats={setS} />
-      {s.leads === 0 && <div className="card demo-callout" style={{ marginBottom: 14 }}><b>Welcome!</b> Your dashboard fills in as leads arrive. <button className="p" onClick={() => go('actions')}>Open the Action Center</button> <button onClick={() => go('connect')}>Connect a lead source</button></div>}
       <h2>Dashboard</h2>
       <div className="grid">{cards.map(([a, b, c]) => <div className="card" key={a}><div className="mut">{a}</div><div className={'big ' + (c || '')}>{b}</div></div>)}</div>
       <Diagnostics />

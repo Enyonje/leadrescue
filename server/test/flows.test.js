@@ -13,7 +13,7 @@ const sent = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(url);
-  if (u.startsWith('https://api.resend.com')) { const b = JSON.parse(opts.body); sent.push({ ch: 'email', to: b.to[0], text: b.text }); return { ok: true, json: async () => ({ id: 'em_' + sent.length }) }; }
+  if (u.startsWith('https://api.resend.com')) { const b = JSON.parse(opts.body); if (b.headers?.['List-Unsubscribe']) return { ok: true, json: async () => ({ id: 'lifecycle' }) }; /* signup/lifecycle mail is not an outreach message */ sent.push({ ch: 'email', to: b.to[0], text: b.text }); return { ok: true, json: async () => ({ id: 'em_' + sent.length }) }; }
   if (u.includes('graph.facebook.com') && opts.method === 'POST') { const b = JSON.parse(opts.body); sent.push({ ch: 'whatsapp', to: b.to, type: b.type }); return { ok: true, json: async () => ({ messages: [{ id: 'wamid_' + sent.length }] }) }; }
   if (u.includes('graph.facebook.com') && u.includes('/leadgen-1')) return { ok: true, json: async () => ({ field_data: [{ name: 'full_name', values: ['Zed Ads'] }, { name: 'email', values: ['zed@ads.io'] }] }) };
   if (u.includes('graph.facebook.com')) return { ok: true, json: async () => ({ display_phone_number: '+1 555 0100', name: 'Page' }) };

@@ -248,6 +248,23 @@ export async function migrate() {
       UNIQUE(workspace_id,prospect_id,channel,step_no)
     );
     CREATE INDEX IF NOT EXISTS sales_outreach_due_idx ON sales_outreach_queue(workspace_id,scheduled_at) WHERE status='scheduled';
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS auto_status TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS contact_source_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS converted_user_id INT REFERENCES users(id) ON DELETE SET NULL;
+    CREATE TABLE IF NOT EXISTS acq_settings (
+      workspace_id INT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+      enabled BOOLEAN NOT NULL DEFAULT false, config JSONB NOT NULL DEFAULT '{}'::jsonb,
+      last_run_at TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS lifecycle_opt_out BOOLEAN NOT NULL DEFAULT false;
+    CREATE TABLE IF NOT EXISTS lifecycle_events (
+      id BIGSERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(user_id, kind)
+    );
+    CREATE TABLE IF NOT EXISTS feedback (
+      id BIGSERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      score INT NOT NULL CHECK (score BETWEEN 1 AND 5), source TEXT NOT NULL DEFAULT 'checkin', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
     CREATE TABLE IF NOT EXISTS sales_installations (
       id BIGSERIAL PRIMARY KEY,
       workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,

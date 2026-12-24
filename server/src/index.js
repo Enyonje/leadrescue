@@ -4,8 +4,9 @@ import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
-import dns from 'node:dns/promises';
-import net from 'node:net';
+import { fetchPublicHtml, reviewWebsite } from './web.js';
+import { searchPlaces, mountAcquisition, operatorOnly, isOperatorUser, refreshOperator, convertSignup, runAcquisition } from './acquisition.js';
+import { mountLifecycle, lifecycleTick, sendLifecycle } from './lifecycle.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -140,7 +141,7 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'leadrescue-
 
 // ---- Auth ----
 const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '30d' });
-const pub = (u, w = null) => ({ id: u.id, email: u.email, biz: u.biz, plan: w?.plan || u.plan, limit: PLAN_LIMITS[w?.plan || u.plan] || PLAN_LIMITS.free, workspace: w ? { id: w.id, name: w.name, role: w.role, plan: w.plan } : null });
+const pub = (u, w = null) => ({ id: u.id, email: u.email, biz: u.biz, plan: w?.plan || u.plan, limit: PLAN_LIMITS[w?.plan || u.plan] || PLAN_LIMITS.free, is_operator: isOperatorUser(u), workspace: w ? { id: w.id, name: w.name, role: w.role, plan: w.plan } : null });
 async function auth(req, res, next) {
   try {
     const t = (req.get('Authorization') || '').replace('Bearer ', '');
@@ -168,6 +169,9 @@ app.post('/api/auth/register', wrap(async (req, res) => {
     const { rows } = await q('INSERT INTO users(email,password_hash,biz) VALUES($1,$2,$3) RETURNING *', [email.trim().toLowerCase(), hash, (biz || 'Your business').slice(0, 80)]);
     const ws = await q("INSERT INTO workspaces(name,owner_user_id,plan) VALUES($1,$2,'free') RETURNING id,name,plan", [rows[0].biz, rows[0].id]);
     await q("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'owner')", [ws.rows[0].id, rows[0].id]);
+    convertSignup({ user: rows[0], ref: req.body?.ref }).catch(e => console.warn('Signup attribution failed:', e.message));
+    sendLifecycle(rows[0].id, 'welcome').catch(e => console.warn('Welcome email failed:', e.message));
+    refreshOperator().catch(() => {});
     res.json({ token: sign(rows[0]), user: pub(rows[0], { ...ws.rows[0], role: 'owner' }) });
   } catch (e) {
     if (e.code === '23505') return bad(res, 'That email is already registered', 409);
@@ -481,70 +485,6 @@ app.post('/api/billing/payg/activate', auth, wrap(async (req, res) => {
 }));
 
 
-// Website review helpers. Only fetch public HTTPS websites; reject private/local destinations
-// and re-check every redirect to reduce SSRF risk.
-const isPrivateAddress = address => {
-  if (net.isIPv4(address)) {
-    const [a,b] = address.split('.').map(Number);
-    return a===0 || a===10 || a===127 || a>=224 || (a===169&&b===254) || (a===172&&b>=16&&b<=31) || (a===192&&b===168) || (a===100&&b>=64&&b<=127) || (a===198&&(b===18||b===19));
-  }
-  if (net.isIPv6(address)) {
-    const x=address.toLowerCase();
-    return x==='::1' || x==='::' || x.startsWith('fc') || x.startsWith('fd') || x.startsWith('fe8') || x.startsWith('fe9') || x.startsWith('fea') || x.startsWith('feb') || x.startsWith('::ffff:127.') || x.startsWith('::ffff:10.') || x.startsWith('::ffff:192.168.');
-  }
-  return true;
-};
-async function validatePublicHttps(raw) {
-  let u; try { u=new URL(raw); } catch { throw new Error('Enter a valid website URL.'); }
-  if (u.protocol!=='https:' || !u.hostname || u.username || u.password || net.isIP(u.hostname)) throw new Error('Website analysis only supports public HTTPS domain names.');
-  if (['localhost','localhost.localdomain'].includes(u.hostname.toLowerCase()) || u.hostname.endsWith('.local') || u.hostname.endsWith('.internal')) throw new Error('Local websites cannot be analyzed.');
-  const addresses=await dns.lookup(u.hostname,{all:true,verbatim:true});
-  if (!addresses.length || addresses.some(x=>isPrivateAddress(x.address))) throw new Error('This website does not resolve to a publicly reachable address.');
-  return u;
-}
-async function fetchPublicHtml(raw) {
-  let current=raw;
-  for(let hop=0;hop<4;hop++) {
-    const u=await validatePublicHttps(current);
-    const controller=new AbortController(); const timer=setTimeout(()=>controller.abort(),9000);
-    let response;
-    try { response=await fetch(u,{redirect:'manual',signal:controller.signal,headers:{'User-Agent':'LeadRescueSiteReview/1.0 (+https://leadrescue.nexusthecore.com)','Accept':'text/html,application/xhtml+xml'}}); }
-    finally { clearTimeout(timer); }
-    if([301,302,303,307,308].includes(response.status)) {
-      const location=response.headers.get('location'); if(!location) throw new Error('Website redirected without a destination.');
-      current=new URL(location,u).toString(); continue;
-    }
-    if(!response.ok) throw new Error(`Website returned HTTP ${response.status}.`);
-    const type=response.headers.get('content-type')||'';
-    if(!type.includes('text/html') && !type.includes('application/xhtml+xml')) throw new Error('The website did not return an HTML page.');
-    const reader=response.body?.getReader(); if(!reader) throw new Error('Website response was empty.');
-    const chunks=[]; let size=0;
-    while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1024*1024){await reader.cancel();throw new Error('Website page is larger than the 1 MB review limit.');}chunks.push(value);}
-    return {url:u.toString(),html:new TextDecoder().decode(Buffer.concat(chunks))};
-  }
-  throw new Error('Website has too many redirects.');
-}
-const htmlText = html => html.replace(/<script\b[\s\S]*?<\/script>/gi,' ').replace(/<style\b[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/\s+/g,' ').trim();
-function reviewWebsite(html,url) {
-  const text=htmlText(html).toLowerCase();
-  const title=(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||'').replace(/<[^>]+>/g,'').trim().slice(0,180);
-  const description=(html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)/i)?.[1]||html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+name=["']description["']/i)?.[1]||'').slice(0,300);
-  const checks=[
-    ['contact_path','Contact page or contact form',/(contact us|contact form|contact page|send us a message|get in touch)/i.test(text)],
-    ['phone_visible','Phone number visible',/(\+?\d[\d\s().-]{7,}\d)/.test(text)],
-    ['email_visible','Email address visible',/mailto:|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(html)],
-    ['whatsapp','WhatsApp contact link',/wa\.me\/|whatsapp\.com\/|api\.whatsapp/i.test(html)],
-    ['lead_cta','Enquiry / quote / booking call-to-action',/(request a quote|get a quote|book now|book an appointment|free consultation|request information|send enquiry|submit inquiry|enquire now)/i.test(text)],
-    ['form','HTML form present',/<form\b/i.test(html)],
-    ['chat_widget','Chat or messaging widget reference',/(tawk\.to|intercom|crisp\.chat|livechat|tidio|hubspot.*chat)/i.test(html)],
-    ['followup_signal','No public evidence of automated follow-up',false],
-  ];
-  const present=checks.filter(x=>x[2]).length;
-  const gaps=checks.filter(x=>!x[2]).map(x=>x[1]);
-  const fit=Math.min(95,Math.max(20,35+(checks.filter(x=>!x[2]&&x[0]!=='followup_signal').length*7)+( /(real estate|property|clinic|dental|hotel|automotive|car dealer|insurance|education|travel|furniture)/i.test(text+' '+url)?10:0)));
-  return {url,title,description,reviewed_at:new Date().toISOString(),checks:checks.map(([key,label,found])=>({key,label,found})),observations:[`Detected ${present} of ${checks.length-1} visible website signals.`,`This is a public-page review only; it cannot establish whether enquiries are missed or whether follow-ups are automated.`],potential_gaps:gaps.filter(x=>x!=='No public evidence of automated follow-up'),fit_score:fit,disclaimer:'Automated heuristic review of one public page. Confirm every observation manually before using it in a sales conversation.'};
-}
-
 // ---- Our own customer-acquisition pipeline (separate from customers' imported leads) ----
 const prospectStages = new Set(['researching','qualified','contacted','replied','meeting','proposal','won','lost']);
 const prospectClean = b => ({
@@ -562,37 +502,17 @@ const prospectClean = b => ({
 });
 // Search publicly listed businesses through Google Places. Results are suggestions only;
 // the workspace owner reviews and imports selected businesses before outreach.
-app.post('/api/sales-prospects/discover', auth, wrap(async (req,res) => {
-  const apiKey = process.env.GOOGLE_MAPS_API_KEY;
-  if (!apiKey) return bad(res, 'Business discovery is not configured yet. Add GOOGLE_MAPS_API_KEY to the backend environment.', 501);
+app.post('/api/sales-prospects/discover', auth, operatorOnly, wrap(async (req,res) => {
   const query = String(req.body?.query || '').trim().slice(0,180);
   const location = String(req.body?.location || '').trim().slice(0,120);
   const limit = Math.min(20, Math.max(1, Number(req.body?.limit) || 10));
   if (query.length < 3) return bad(res, 'Enter an industry or business type to search.');
   const textQuery = [query, location].filter(Boolean).join(' in ');
-  const response = await fetch('https://places.googleapis.com/v1/places:searchText', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey,
-      'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.websiteUri,places.nationalPhoneNumber,places.primaryType,places.googleMapsUri' },
-    body: JSON.stringify({ textQuery, pageSize: limit })
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = payload.error?.message || 'Business search provider returned an error.';
-    return bad(res, message.slice(0,300), response.status === 429 ? 429 : 502);
-  }
-  const places = Array.isArray(payload.places) ? payload.places : [];
-  res.json({ query: textQuery, count: places.length, results: places.map(place => ({
-    provider_id: place.id || '', company: place.displayName?.text || '',
-    website: place.websiteUri || '', phone: place.nationalPhoneNumber || '',
-    niche: String(place.primaryType || query).replace(/_/g,' '),
-    address: place.formattedAddress || '', maps_url: place.googleMapsUri || '',
-    source: 'google_places', estimated_value: 249,
-    notes: [place.formattedAddress, place.googleMapsUri ? `Google Maps: ${place.googleMapsUri}` : ''].filter(Boolean).join('\n')
-  })).filter(p => p.company) });
+  let places; try { places = await searchPlaces(textQuery, limit); } catch (e) { return bad(res, e.message, e.status || 502); }
+  res.json({ query: textQuery, count: places.length, results: places.map(p => ({ ...p, source: 'google_places', estimated_value: 249, notes: [p.address, p.maps_url ? `Google Maps: ${p.maps_url}` : ''].filter(Boolean).join('\n') })) });
 }));
 
-app.post('/api/sales-prospects/import', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects/import', auth, operatorOnly, wrap(async (req,res) => {
   const input=Array.isArray(req.body?.prospects)?req.body.prospects:[];
   if(!input.length) return bad(res,'Upload a CSV containing at least one business prospect.');
   if(input.length>500) return bad(res,'Import up to 500 prospects at a time.');
@@ -614,7 +534,7 @@ app.post('/api/sales-prospects/import', auth, wrap(async (req,res) => {
   res.status(201).json({ok:true,received:input.length,imported,duplicates,invalid});
 }));
 
-app.post('/api/sales-prospects/:id/analyze', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects/:id/analyze', auth, operatorOnly, wrap(async (req,res) => {
   const found=await q('SELECT id,website,company FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
   const p=found.rows[0]; if(!p) return bad(res,'Prospect not found.',404);
   if(!p.website) return bad(res,'Add a public HTTPS website before running the review.');
@@ -625,7 +545,7 @@ app.post('/api/sales-prospects/:id/analyze', auth, wrap(async (req,res) => {
     WHERE id=$4 AND workspace_id=$5 RETURNING id,company,website,website_analysis,analyzed_at,fit_score`,[page.url,JSON.stringify(analysis),analysis.fit_score,p.id,req.workspaceId]);
   res.json(rows[0]);
 }));
-app.post('/api/sales-prospects/:id/proposal', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects/:id/proposal', auth, operatorOnly, wrap(async (req,res) => {
   const {rows}=await q('SELECT * FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
   const p=rows[0]; if(!p) return bad(res,'Prospect not found.',404);
   const a=p.website_analysis||{}; const gaps=Array.isArray(a.potential_gaps)?a.potential_gaps:[];
@@ -636,7 +556,7 @@ app.post('/api/sales-prospects/:id/proposal', auth, wrap(async (req,res) => {
   res.json({company:p.company,subject,body,website_review:a.reviewed_at?{fit_score:a.fit_score,potential_gaps:gaps,disclaimer:a.disclaimer}:null,disclaimer:'This is an editable proposal draft, not a verified audit or proof of missed leads. Validate observations and personalize before sending.'});
 }));
 
-app.get('/api/sales-revenue-dashboard', auth, wrap(async (req,res) => {
+app.get('/api/sales-revenue-dashboard', auth, operatorOnly, wrap(async (req,res) => {
   const summary = await q(`SELECT
     COUNT(*)::int AS total_prospects,
     COUNT(*) FILTER (WHERE stage NOT IN ('won','lost'))::int AS active_prospects,
@@ -666,7 +586,7 @@ app.get('/api/sales-revenue-dashboard', auth, wrap(async (req,res) => {
   res.json({summary:summary.rows[0],stages:stages.rows,monthly:monthly.rows,upcoming:queue.rows});
 }));
 
-app.get('/api/sales-prospects', auth, wrap(async (req,res) => {
+app.get('/api/sales-prospects', auth, operatorOnly, wrap(async (req,res) => {
   const { rows } = await q(`SELECT p.*,
     (SELECT COUNT(*)::int FROM sales_prospect_activities a WHERE a.prospect_id=p.id) AS activity_count
     FROM sales_prospects p WHERE p.workspace_id=$1
@@ -674,7 +594,7 @@ app.get('/api/sales-prospects', auth, wrap(async (req,res) => {
     p.updated_at DESC LIMIT 500`,[req.workspaceId]);
   res.json(rows);
 }));
-app.post('/api/sales-prospects', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects', auth, operatorOnly, wrap(async (req,res) => {
   const p=prospectClean(req.body||{});
   if(!p.company) return bad(res,'Company name is required.');
   if(p.email && !EMAIL_RE.test(p.email)) return bad(res,'Enter a valid email address.');
@@ -684,7 +604,7 @@ app.post('/api/sales-prospects', auth, wrap(async (req,res) => {
   if(p.stage==='won') await q('UPDATE sales_prospects SET won_at=created_at WHERE id=$1 AND workspace_id=$2',[rows[0].id,req.workspaceId]);
   res.status(201).json(rows[0]);
 }));
-app.patch('/api/sales-prospects/:id', auth, wrap(async (req,res) => {
+app.patch('/api/sales-prospects/:id', auth, operatorOnly, wrap(async (req,res) => {
   const p=prospectClean(req.body||{});
   if(!p.company) return bad(res,'Company name is required.');
   if(p.email && !EMAIL_RE.test(p.email)) return bad(res,'Enter a valid email address.');
@@ -696,17 +616,17 @@ app.patch('/api/sales-prospects/:id', auth, wrap(async (req,res) => {
   if(!rows[0]) return bad(res,'Prospect not found.',404);
   res.json(rows[0]);
 }));
-app.delete('/api/sales-prospects/:id', auth, wrap(async (req,res) => {
+app.delete('/api/sales-prospects/:id', auth, operatorOnly, wrap(async (req,res) => {
   const r=await q('DELETE FROM sales_prospects WHERE id=$1 AND workspace_id=$2 RETURNING id',[req.params.id,req.workspaceId]);
   if(!r.rowCount) return bad(res,'Prospect not found.',404);
   res.json({ok:true});
 }));
-app.get('/api/sales-prospects/:id/activities', auth, wrap(async (req,res) => {
+app.get('/api/sales-prospects/:id/activities', auth, operatorOnly, wrap(async (req,res) => {
   const {rows}=await q(`SELECT a.* FROM sales_prospect_activities a JOIN sales_prospects p ON p.id=a.prospect_id
     WHERE a.prospect_id=$1 AND a.workspace_id=$2 ORDER BY a.created_at DESC LIMIT 100`,[req.params.id,req.workspaceId]);
   res.json(rows);
 }));
-app.post('/api/sales-prospects/:id/activities', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects/:id/activities', auth, operatorOnly, wrap(async (req,res) => {
   const kind=['note','email','linkedin','call','meeting','stage_change','reply','proposal'].includes(req.body?.kind)?req.body.kind:'note';
   const body=String(req.body?.body||'').trim().slice(0,5000);
   if(!body) return bad(res,'Activity details are required.');
@@ -719,7 +639,7 @@ app.post('/api/sales-prospects/:id/activities', auth, wrap(async (req,res) => {
   res.status(201).json(rows[0]);
 }));
 // Human-approved outreach sequence and follow-up scheduler. This queue never sends messages.
-app.post('/api/sales-prospects/:id/outreach-sequence', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects/:id/outreach-sequence', auth, operatorOnly, wrap(async (req,res) => {
   const {rows}=await q('SELECT * FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
   const p=rows[0]; if(!p) return bad(res,'Prospect not found.',404);
   if(p.outreach_opted_out_at) return bad(res,'This prospect has opted out. Outreach is blocked.',409);
@@ -734,7 +654,7 @@ app.post('/api/sales-prospects/:id/outreach-sequence', auth, wrap(async (req,res
   ];
   res.json({prospect_id:p.id,company:p.company,steps,disclaimer:'Drafts only. Verify claims and recipient details, establish a lawful basis before contacting, and respect opt-outs. No message is sent by LeadRescue.'});
 }));
-app.post('/api/sales-prospects/:id/outreach-schedule', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects/:id/outreach-schedule', auth, operatorOnly, wrap(async (req,res) => {
   const {rows}=await q('SELECT id,outreach_opted_out_at,outreach_permission_basis FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
   if(!rows[0]) return bad(res,'Prospect not found.',404);
   if(rows[0].outreach_opted_out_at) return bad(res,'This prospect has opted out. Outreach is blocked.',409);
@@ -766,12 +686,12 @@ app.post('/api/sales-prospects/:id/outreach-schedule', auth, wrap(async (req,res
   } catch(e){await client.query('ROLLBACK');return bad(res,e.message||'Unable to schedule follow-ups.');}
   finally{client.release();}
 }));
-app.get('/api/sales-outreach-queue', auth, wrap(async (req,res)=>{
+app.get('/api/sales-outreach-queue', auth, operatorOnly, wrap(async (req,res)=>{
   const {rows}=await q(`SELECT o.*,p.company,p.email,p.outreach_opted_out_at FROM sales_outreach_queue o JOIN sales_prospects p ON p.id=o.prospect_id
     WHERE o.workspace_id=$1 ORDER BY CASE WHEN o.status='scheduled' THEN 0 ELSE 1 END,o.scheduled_at ASC LIMIT 300`,[req.workspaceId]);
   res.json(rows);
 }));
-app.patch('/api/sales-outreach-queue/:id', auth, wrap(async (req,res)=>{
+app.patch('/api/sales-outreach-queue/:id', auth, operatorOnly, wrap(async (req,res)=>{
   const action=String(req.body?.action||'');
   if(!['sent','cancelled','skipped'].includes(action)) return bad(res,'Choose sent, cancelled or skipped.');
   const client=await pool.connect();
@@ -790,21 +710,21 @@ app.patch('/api/sales-outreach-queue/:id', auth, wrap(async (req,res)=>{
     await client.query('COMMIT');res.json(upd.rows[0]);
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
-app.post('/api/sales-prospects/:id/opt-out', auth, wrap(async (req,res)=>{
+app.post('/api/sales-prospects/:id/opt-out', auth, operatorOnly, wrap(async (req,res)=>{
   const {rows}=await q(`UPDATE sales_prospects SET outreach_opted_out_at=COALESCE(outreach_opted_out_at,now()),next_followup=NULL,updated_at=now()
     WHERE id=$1 AND workspace_id=$2 RETURNING id,company,outreach_opted_out_at`,[req.params.id,req.workspaceId]);
   if(!rows[0]) return bad(res,'Prospect not found.',404);
   await q(`UPDATE sales_outreach_queue SET status='cancelled',updated_at=now() WHERE prospect_id=$1 AND workspace_id=$2 AND status='scheduled'`,[req.params.id,req.workspaceId]);
   res.json({ok:true,prospect:rows[0],message:'Opt-out recorded; all scheduled outreach cancelled.'});
 }));
-app.post('/api/sales-prospects/:id/permission-basis', auth, wrap(async (req,res)=>{
+app.post('/api/sales-prospects/:id/permission-basis', auth, operatorOnly, wrap(async (req,res)=>{
   const basis=String(req.body?.basis||'').trim().slice(0,500);
   const {rows}=await q(`UPDATE sales_prospects SET outreach_permission_basis=$1,updated_at=now() WHERE id=$2 AND workspace_id=$3 RETURNING id,outreach_permission_basis`,[basis,req.params.id,req.workspaceId]);
   if(!rows[0]) return bad(res,'Prospect not found.',404);res.json(rows[0]);
 }));
 
 // ---- Sales installation delivery and payment ledger (manual payment recording) ----
-app.get('/api/sales-installations', auth, wrap(async (req,res)=>{
+app.get('/api/sales-installations', auth, operatorOnly, wrap(async (req,res)=>{
   const {rows}=await q(`SELECT i.*,p.company,p.contact_name,p.email,p.phone,
     COALESCE((SELECT SUM(pm.amount) FROM sales_installation_payments pm WHERE pm.installation_id=i.id AND pm.workspace_id=i.workspace_id),0)::numeric AS paid_amount,
     COALESCE((SELECT COUNT(*) FROM sales_installation_tasks t WHERE t.installation_id=i.id AND t.workspace_id=i.workspace_id AND t.status='done'),0)::int AS completed_tasks,
@@ -813,7 +733,7 @@ app.get('/api/sales-installations', auth, wrap(async (req,res)=>{
     WHERE i.workspace_id=$1 ORDER BY i.created_at DESC`,[req.workspaceId]);
   res.json(rows.map(x=>({...x,balance:Math.max(0,Number(x.agreed_amount)-Number(x.paid_amount))})));
 }));
-app.post('/api/sales-installations', auth, wrap(async (req,res)=>{
+app.post('/api/sales-installations', auth, operatorOnly, wrap(async (req,res)=>{
   const prospectId=Number(req.body?.prospect_id), amount=Number(req.body?.agreed_amount);
   if(!Number.isInteger(prospectId)||prospectId<1) return bad(res,'Choose a valid won prospect.');
   if(!Number.isFinite(amount)||amount<=0||amount>1000000000) return bad(res,'Enter a valid agreed installation amount.');
@@ -848,7 +768,7 @@ app.post('/api/sales-installations', auth, wrap(async (req,res)=>{
     await client.query('COMMIT');res.status(201).json({...ins,paid_amount:0,balance:Number(ins.agreed_amount),completed_tasks:0,total_tasks:tasks.length});
   }catch(e){await client.query('ROLLBACK');if(e.code==='23505')return bad(res,'An installation already exists for this prospect.',409);throw e;}finally{client.release();}
 }));
-app.patch('/api/sales-installations/:id', auth, wrap(async (req,res)=>{
+app.patch('/api/sales-installations/:id', auth, operatorOnly, wrap(async (req,res)=>{
   const allowed=['onboarding','in_progress','completed','paused','cancelled'];
   const status=allowed.includes(req.body?.status)?req.body.status:null;
   if(!status) return bad(res,'Choose a valid installation status.');
@@ -860,24 +780,24 @@ app.patch('/api/sales-installations/:id', auth, wrap(async (req,res)=>{
     WHERE id=$5 AND workspace_id=$6 RETURNING *`,[status,/^\d{4}-\d{2}-\d{2}$/.test(req.body?.target_date||'')?req.body.target_date:null,String(req.body?.scope||'').slice(0,4000),String(req.body?.notes||'').slice(0,4000),req.params.id,req.workspaceId]);
   if(!rows[0])return bad(res,'Installation not found.',404);res.json(rows[0]);
 }));
-app.get('/api/sales-installations/:id/tasks', auth, wrap(async (req,res)=>{
+app.get('/api/sales-installations/:id/tasks', auth, operatorOnly, wrap(async (req,res)=>{
   const exists=await q('SELECT id FROM sales_installations WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
   if(!exists.rows[0])return bad(res,'Installation not found.',404);
   const {rows}=await q('SELECT * FROM sales_installation_tasks WHERE installation_id=$1 AND workspace_id=$2 ORDER BY sort_order',[req.params.id,req.workspaceId]);res.json(rows);
 }));
-app.patch('/api/sales-installation-tasks/:id', auth, wrap(async (req,res)=>{
+app.patch('/api/sales-installation-tasks/:id', auth, operatorOnly, wrap(async (req,res)=>{
   const status=['pending','in_progress','done','skipped'].includes(req.body?.status)?req.body.status:null;
   if(!status)return bad(res,'Choose a valid task status.');
   const {rows}=await q(`UPDATE sales_installation_tasks SET status=$1,completed_at=CASE WHEN $1='done' THEN COALESCE(completed_at,now()) ELSE NULL END,updated_at=now()
     WHERE id=$2 AND workspace_id=$3 RETURNING *`,[status,req.params.id,req.workspaceId]);
   if(!rows[0])return bad(res,'Installation task not found.',404);res.json(rows[0]);
 }));
-app.get('/api/sales-installations/:id/payments', auth, wrap(async (req,res)=>{
+app.get('/api/sales-installations/:id/payments', auth, operatorOnly, wrap(async (req,res)=>{
   const exists=await q('SELECT id FROM sales_installations WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
   if(!exists.rows[0])return bad(res,'Installation not found.',404);
   const {rows}=await q('SELECT * FROM sales_installation_payments WHERE installation_id=$1 AND workspace_id=$2 ORDER BY paid_at DESC,id DESC',[req.params.id,req.workspaceId]);res.json(rows);
 }));
-app.post('/api/sales-installations/:id/payments', auth, wrap(async (req,res)=>{
+app.post('/api/sales-installations/:id/payments', auth, operatorOnly, wrap(async (req,res)=>{
   const amount=Number(req.body?.amount),method=['bank_transfer','mobile_money','card','cash','other'].includes(req.body?.method)?req.body.method:'other';
   if(!Number.isFinite(amount)||amount<=0||amount>1000000000)return bad(res,'Enter a valid payment amount greater than zero.');
   const client=await pool.connect();
@@ -892,7 +812,7 @@ app.post('/api/sales-installations/:id/payments', auth, wrap(async (req,res)=>{
     await client.query('COMMIT');res.status(201).json(payment);
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
-app.get('/api/sales-installation-summary', auth, wrap(async (req,res)=>{
+app.get('/api/sales-installation-summary', auth, operatorOnly, wrap(async (req,res)=>{
   const totals=(await q(`SELECT COUNT(*)::int AS installations,COUNT(*) FILTER(WHERE status='completed')::int AS completed
     FROM sales_installations WHERE workspace_id=$1`,[req.workspaceId])).rows[0];
   const currencies=(await q(`SELECT i.currency,COALESCE(SUM(i.agreed_amount),0)::numeric AS contracted,
@@ -903,7 +823,7 @@ app.get('/api/sales-installation-summary', auth, wrap(async (req,res)=>{
   res.json({...totals,currencies});
 }));
 
-app.post('/api/sales-prospects/:id/draft', auth, wrap(async (req,res) => {
+app.post('/api/sales-prospects/:id/draft', auth, operatorOnly, wrap(async (req,res) => {
   const {rows}=await q('SELECT * FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
   const p=rows[0]; if(!p) return bad(res,'Prospect not found.',404);
   const biz=String(req.body?.business_name||req.user.biz||'our team').slice(0,100);
@@ -1086,6 +1006,9 @@ if (fs.existsSync(dist)) {
   app.get(/^\/app(?:\/.*)?$/, (_, res) => res.sendFile(path.join(dist, 'index.html')));
 }
 
+mountAcquisition(app, { auth, wrap, bad });
+mountLifecycle(app, { auth, wrap, bad });
+
 app.use((err, _req, res, _next) => { console.error(err); res.status(500).json({ error: 'Server error' }); });
 
 export { app, publicBase };
@@ -1100,6 +1023,9 @@ export async function boot() {
   tick(Number(process.env.WORKER_INTERVAL_MS) || 30000);
   setInterval(() => autopilotScan().catch(e => console.error('Autopilot scan:', e.message)), Number(process.env.AUTOPILOT_INTERVAL_MS) || 3600000);
   setInterval(() => sendDigests().catch(e => console.error('Digest worker:', e.message)), Number(process.env.DIGEST_INTERVAL_MS) || 600000);
+  await refreshOperator().catch(() => {});
+  setInterval(() => runAcquisition().catch(e => console.error('Acquisition autopilot:', e.message)), Number(process.env.ACQUISITION_INTERVAL_MS) || 900000);
+  setInterval(() => lifecycleTick().catch(e => console.error('Lifecycle worker:', e.message)), Number(process.env.LIFECYCLE_INTERVAL_MS) || 600000);
   return server;
 }
 

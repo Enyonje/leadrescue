@@ -120,7 +120,7 @@ function layout({ title, desc, path, body, ld = [] }) {
 ${ld.map(o => `<script type="application/ld+json">${JSON.stringify(o)}</script>`).join('\n')}<style>${css}</style></head><body>
 <header><div class="w"><a class="logo" href="/">Lead<span>Rescue</span> AI</a><nav><a href="/#pricing">Pricing</a><a href="/app/">Log in</a></nav></div></header>
 <main>${body}</main>
-<footer><div class="w"><p><a href="/">Home</a>${Object.entries(INDUSTRIES).map(([k, v]) => `<a href="/for/${k}">${v.name}</a>`).join('')}${Object.entries(COMPETITORS).map(([k, v]) => `<a href="/vs/${k}">vs ${v.name}</a>`).join('')}<a href="/tools/lost-revenue-calculator">Revenue calculator</a><a href="/tools/speed-to-lead-grader">Speed grader</a></p><p>© ${new Date().getFullYear()} LeadRescue AI</p></div></footer></body></html>`;
+<footer><div class="w"><p><a href="/">Home</a>${Object.entries(INDUSTRIES).map(([k, v]) => `<a href="/for/${k}">${v.name}</a>`).join('')}${Object.entries(COMPETITORS).map(([k, v]) => `<a href="/vs/${k}">vs ${v.name}</a>`).join('')}<a href="/tools/lost-revenue-calculator">Revenue calculator</a><a href="/tools/speed-to-lead-grader">Speed grader</a></p><p>© ${new Date().getFullYear()} LeadRescue AI</p></div></footer><script>try{var r=new URLSearchParams(location.search).get('ref');if(r)document.querySelectorAll('a[href^="/app"],a[href^="/demo"]').forEach(function(a){var u=new URL(a.getAttribute('href'),location.origin);u.searchParams.set('ref',r);a.setAttribute('href',u.pathname+u.search+u.hash)})}catch(e){}</script></body></html>`;
 }
 
 const calc = `<div class="calc" id="calc"><h2 style="margin-top:0">Free quote-leak calculator</h2><div class="r">
