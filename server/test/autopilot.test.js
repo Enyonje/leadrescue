@@ -153,3 +153,19 @@ test('HTTP: customers cannot reach operator tools; first-win checklist and publi
     assert.equal((await realFetch(`${base}/u/not-a-token`)).status, 400);
   } finally { globalThis.fetch = realFetch; server.close(); }
 });
+
+test('HTTP: the cold-email draft is plain text with real line breaks', opts, async () => {
+  const tag = Date.now() + 3;
+  process.env.OPERATOR_EMAILS = `drafter${tag}@lr.test`;
+  const { app } = await import('../src/index.js');
+  const server = app.listen(0); const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (path, { token, method = 'GET', body } = {}) => { const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, data: await r.json().catch(() => ({})) }; };
+  try {
+    const { token } = (await call('/api/auth/register', { method: 'POST', body: { email: `drafter${tag}@lr.test`, password: 'password123', biz: 'nexus' } })).data;
+    const p = (await call('/api/sales-prospects', { token, method: 'POST', body: { company: 'Realty Plus Ltd', niche: 'Real estate', email: `info${tag}@realty.test` } })).data;
+    const d = (await call(`/api/sales-prospects/${p.id}/draft`, { token, method: 'POST', body: {} })).data;
+    assert.ok(!d.body.includes('\\n'), 'no literal backslash-n in the draft');
+    assert.ok(d.body.includes('\n\n'), 'paragraphs are separated by real blank lines');
+    assert.match(d.body, /^Hello Realty Plus Ltd team,\n\nI’m reaching out from nexus\./);
+  } finally { server.close(); }
+});

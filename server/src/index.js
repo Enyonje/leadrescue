@@ -830,7 +830,7 @@ app.post('/api/sales-prospects/:id/draft', auth, operatorOnly, wrap(async (req,r
   const contact=p.contact_name ? `Hi ${p.contact_name.split(/\s+/)[0]}` : `Hello ${p.company} team`;
   const niche=p.niche ? ` I noticed your work in ${p.niche.toLowerCase()}` : '';
   const subject=`A quick idea for ${p.company}`;
-  const body=`${contact},\\n\\nI’m reaching out from ${biz}.${niche}. We help businesses recover enquiries that go quiet by setting up practical follow-up workflows across email and WhatsApp.\\n\\nI thought this could be relevant if your team is handling incoming enquiries, quotes or customer requests manually. We can show you a short example using a sample workflow—no changes to your existing systems required for the demo.\\n\\nWould a 15-minute conversation next week be useful?\\n\\nBest,\\n${biz}`;
+  const body=`${contact},\n\nI’m reaching out from ${biz}.${niche}. We help businesses recover enquiries that go quiet by setting up practical follow-up workflows across email and WhatsApp.\n\nI thought this could be relevant if your team is handling incoming enquiries, quotes or customer requests manually. We can show you a short example using a sample workflow—no changes to your existing systems required for the demo.\n\nWould a 15-minute conversation next week be useful?\n\nBest,\n${biz}`;
   res.json({subject,body,disclaimer:'Personalize this draft using verified details before sending. Only contact people where you have a lawful basis and respect opt-outs.'});
 }));
 
