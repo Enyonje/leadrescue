@@ -197,5 +197,99 @@ export async function migrate() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS credit_ledger_ws_idx ON credit_ledger(workspace_id,created_at DESC);
+    CREATE TABLE IF NOT EXISTS sales_prospects (
+      id BIGSERIAL PRIMARY KEY,
+      workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      company TEXT NOT NULL,
+      website TEXT NOT NULL DEFAULT '',
+      contact_name TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      niche TEXT NOT NULL DEFAULT '',
+      estimated_value NUMERIC NOT NULL DEFAULT 249,
+      stage TEXT NOT NULL DEFAULT 'researching' CHECK (stage IN ('researching','qualified','contacted','replied','meeting','proposal','won','lost')),
+      source TEXT NOT NULL DEFAULT 'manual',
+      notes TEXT NOT NULL DEFAULT '',
+      next_followup DATE,
+      last_contact_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS sales_prospects_workspace_stage_idx ON sales_prospects(workspace_id,stage,updated_at DESC);
+    CREATE INDEX IF NOT EXISTS sales_prospects_followup_idx ON sales_prospects(workspace_id,next_followup) WHERE next_followup IS NOT NULL;
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS website_analysis JSONB;
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS analyzed_at TIMESTAMPTZ;
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS fit_score INT;
+    CREATE TABLE IF NOT EXISTS sales_prospect_activities (
+      id BIGSERIAL PRIMARY KEY,
+      workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      prospect_id BIGINT NOT NULL REFERENCES sales_prospects(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('note','email','linkedin','call','meeting','stage_change')),
+      body TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS sales_prospect_activities_idx ON sales_prospect_activities(workspace_id,prospect_id,created_at DESC);
+    ALTER TABLE sales_prospect_activities DROP CONSTRAINT IF EXISTS sales_prospect_activities_kind_check;
+    ALTER TABLE sales_prospect_activities ADD CONSTRAINT sales_prospect_activities_kind_check CHECK (kind IN ('note','email','linkedin','call','meeting','stage_change','reply','proposal'));
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS outreach_opted_out_at TIMESTAMPTZ;
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS outreach_permission_basis TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sales_prospects ADD COLUMN IF NOT EXISTS won_at TIMESTAMPTZ;
+    UPDATE sales_prospects SET won_at=updated_at WHERE stage='won' AND won_at IS NULL;
+    CREATE TABLE IF NOT EXISTS sales_outreach_queue (
+      id BIGSERIAL PRIMARY KEY,
+      workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      prospect_id BIGINT NOT NULL REFERENCES sales_prospects(id) ON DELETE CASCADE,
+      channel TEXT NOT NULL CHECK(channel IN ('email','linkedin','call')),
+      step_no INT NOT NULL CHECK(step_no BETWEEN 1 AND 5),
+      scheduled_at TIMESTAMPTZ NOT NULL,
+      status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','sent','cancelled','skipped')),
+      subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(workspace_id,prospect_id,channel,step_no)
+    );
+    CREATE INDEX IF NOT EXISTS sales_outreach_due_idx ON sales_outreach_queue(workspace_id,scheduled_at) WHERE status='scheduled';
+    CREATE TABLE IF NOT EXISTS sales_installations (
+      id BIGSERIAL PRIMARY KEY,
+      workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      prospect_id BIGINT NOT NULL REFERENCES sales_prospects(id) ON DELETE RESTRICT,
+      package_name TEXT NOT NULL DEFAULT 'Growth installation',
+      agreed_amount NUMERIC NOT NULL CHECK (agreed_amount >= 0),
+      currency TEXT NOT NULL DEFAULT 'USD',
+      status TEXT NOT NULL DEFAULT 'onboarding' CHECK(status IN ('onboarding','in_progress','completed','paused','cancelled')),
+      start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+      target_date DATE,
+      scope TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(workspace_id,prospect_id)
+    );
+    CREATE INDEX IF NOT EXISTS sales_installations_workspace_idx ON sales_installations(workspace_id,status,created_at DESC);
+    CREATE TABLE IF NOT EXISTS sales_installation_tasks (
+      id BIGSERIAL PRIMARY KEY,
+      workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      installation_id BIGINT NOT NULL REFERENCES sales_installations(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','in_progress','done','skipped')),
+      sort_order INT NOT NULL DEFAULT 0,
+      completed_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS sales_installation_tasks_idx ON sales_installation_tasks(workspace_id,installation_id,sort_order);
+    CREATE TABLE IF NOT EXISTS sales_installation_payments (
+      id BIGSERIAL PRIMARY KEY,
+      workspace_id INT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      installation_id BIGINT NOT NULL REFERENCES sales_installations(id) ON DELETE CASCADE,
+      amount NUMERIC NOT NULL CHECK(amount > 0),
+      currency TEXT NOT NULL DEFAULT 'USD',
+      method TEXT NOT NULL DEFAULT 'bank_transfer' CHECK(method IN ('bank_transfer','mobile_money','card','cash','other')),
+      reference TEXT NOT NULL DEFAULT '',
+      paid_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS sales_installation_payments_idx ON sales_installation_payments(workspace_id,installation_id,paid_at DESC);
+
   `);
 }

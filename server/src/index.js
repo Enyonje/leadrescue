@@ -4,10 +4,12 @@ import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { q, migrate } from './db.js';
+import { q, migrate, pool } from './db.js';
 import { PLAN_LIMITS, STATUSES, decorate, aiMessage, channelFor, splitDraft, EMAIL_RE, digits } from './logic.js';
 import { sendMail } from './mail.js';
 import { sendDigests, sendDigestFor } from './digest.js';
@@ -476,6 +478,440 @@ app.post('/api/billing/payg/activate', auth, wrap(async (req, res) => {
   const r = await q("UPDATE workspaces SET plan='payg',credits=credits+$2 WHERE id=$1 RETURNING plan,credits", [req.workspaceId, g.rowCount ? WELCOME_CREDITS : 0]);
   await q("UPDATE users SET plan='payg' WHERE id=$1 AND plan='free'", [req.user.id]);
   res.json({ ...r.rows[0], granted: g.rowCount ? WELCOME_CREDITS : 0 });
+}));
+
+
+// Website review helpers. Only fetch public HTTPS websites; reject private/local destinations
+// and re-check every redirect to reduce SSRF risk.
+const isPrivateAddress = address => {
+  if (net.isIPv4(address)) {
+    const [a,b] = address.split('.').map(Number);
+    return a===0 || a===10 || a===127 || a>=224 || (a===169&&b===254) || (a===172&&b>=16&&b<=31) || (a===192&&b===168) || (a===100&&b>=64&&b<=127) || (a===198&&(b===18||b===19));
+  }
+  if (net.isIPv6(address)) {
+    const x=address.toLowerCase();
+    return x==='::1' || x==='::' || x.startsWith('fc') || x.startsWith('fd') || x.startsWith('fe8') || x.startsWith('fe9') || x.startsWith('fea') || x.startsWith('feb') || x.startsWith('::ffff:127.') || x.startsWith('::ffff:10.') || x.startsWith('::ffff:192.168.');
+  }
+  return true;
+};
+async function validatePublicHttps(raw) {
+  let u; try { u=new URL(raw); } catch { throw new Error('Enter a valid website URL.'); }
+  if (u.protocol!=='https:' || !u.hostname || u.username || u.password || net.isIP(u.hostname)) throw new Error('Website analysis only supports public HTTPS domain names.');
+  if (['localhost','localhost.localdomain'].includes(u.hostname.toLowerCase()) || u.hostname.endsWith('.local') || u.hostname.endsWith('.internal')) throw new Error('Local websites cannot be analyzed.');
+  const addresses=await dns.lookup(u.hostname,{all:true,verbatim:true});
+  if (!addresses.length || addresses.some(x=>isPrivateAddress(x.address))) throw new Error('This website does not resolve to a publicly reachable address.');
+  return u;
+}
+async function fetchPublicHtml(raw) {
+  let current=raw;
+  for(let hop=0;hop<4;hop++) {
+    const u=await validatePublicHttps(current);
+    const controller=new AbortController(); const timer=setTimeout(()=>controller.abort(),9000);
+    let response;
+    try { response=await fetch(u,{redirect:'manual',signal:controller.signal,headers:{'User-Agent':'LeadRescueSiteReview/1.0 (+https://leadrescue.nexusthecore.com)','Accept':'text/html,application/xhtml+xml'}}); }
+    finally { clearTimeout(timer); }
+    if([301,302,303,307,308].includes(response.status)) {
+      const location=response.headers.get('location'); if(!location) throw new Error('Website redirected without a destination.');
+      current=new URL(location,u).toString(); continue;
+    }
+    if(!response.ok) throw new Error(`Website returned HTTP ${response.status}.`);
+    const type=response.headers.get('content-type')||'';
+    if(!type.includes('text/html') && !type.includes('application/xhtml+xml')) throw new Error('The website did not return an HTML page.');
+    const reader=response.body?.getReader(); if(!reader) throw new Error('Website response was empty.');
+    const chunks=[]; let size=0;
+    while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1024*1024){await reader.cancel();throw new Error('Website page is larger than the 1 MB review limit.');}chunks.push(value);}
+    return {url:u.toString(),html:new TextDecoder().decode(Buffer.concat(chunks))};
+  }
+  throw new Error('Website has too many redirects.');
+}
+const htmlText = html => html.replace(/<script\b[\s\S]*?<\/script>/gi,' ').replace(/<style\b[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/\s+/g,' ').trim();
+function reviewWebsite(html,url) {
+  const text=htmlText(html).toLowerCase();
+  const title=(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||'').replace(/<[^>]+>/g,'').trim().slice(0,180);
+  const description=(html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)/i)?.[1]||html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+name=["']description["']/i)?.[1]||'').slice(0,300);
+  const checks=[
+    ['contact_path','Contact page or contact form',/(contact us|contact form|contact page|send us a message|get in touch)/i.test(text)],
+    ['phone_visible','Phone number visible',/(\+?\d[\d\s().-]{7,}\d)/.test(text)],
+    ['email_visible','Email address visible',/mailto:|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(html)],
+    ['whatsapp','WhatsApp contact link',/wa\.me\/|whatsapp\.com\/|api\.whatsapp/i.test(html)],
+    ['lead_cta','Enquiry / quote / booking call-to-action',/(request a quote|get a quote|book now|book an appointment|free consultation|request information|send enquiry|submit inquiry|enquire now)/i.test(text)],
+    ['form','HTML form present',/<form\b/i.test(html)],
+    ['chat_widget','Chat or messaging widget reference',/(tawk\.to|intercom|crisp\.chat|livechat|tidio|hubspot.*chat)/i.test(html)],
+    ['followup_signal','No public evidence of automated follow-up',false],
+  ];
+  const present=checks.filter(x=>x[2]).length;
+  const gaps=checks.filter(x=>!x[2]).map(x=>x[1]);
+  const fit=Math.min(95,Math.max(20,35+(checks.filter(x=>!x[2]&&x[0]!=='followup_signal').length*7)+( /(real estate|property|clinic|dental|hotel|automotive|car dealer|insurance|education|travel|furniture)/i.test(text+' '+url)?10:0)));
+  return {url,title,description,reviewed_at:new Date().toISOString(),checks:checks.map(([key,label,found])=>({key,label,found})),observations:[`Detected ${present} of ${checks.length-1} visible website signals.`,`This is a public-page review only; it cannot establish whether enquiries are missed or whether follow-ups are automated.`],potential_gaps:gaps.filter(x=>x!=='No public evidence of automated follow-up'),fit_score:fit,disclaimer:'Automated heuristic review of one public page. Confirm every observation manually before using it in a sales conversation.'};
+}
+
+// ---- Our own customer-acquisition pipeline (separate from customers' imported leads) ----
+const prospectStages = new Set(['researching','qualified','contacted','replied','meeting','proposal','won','lost']);
+const prospectClean = b => ({
+  company: String(b.company || '').trim().slice(0,160),
+  website: String(b.website || '').trim().slice(0,300),
+  contact_name: String(b.contact_name || '').trim().slice(0,120),
+  email: String(b.email || '').trim().toLowerCase().slice(0,180),
+  phone: String(b.phone || '').trim().slice(0,60),
+  niche: String(b.niche || '').trim().slice(0,100),
+  estimated_value: Math.min(10000000,Math.max(0,Number(b.estimated_value)||249)),
+  stage: prospectStages.has(b.stage) ? b.stage : 'researching',
+  source: String(b.source || 'manual').trim().slice(0,80),
+  notes: String(b.notes || '').trim().slice(0,4000),
+  next_followup: /^\d{4}-\d{2}-\d{2}$/.test(b.next_followup || '') ? b.next_followup : null
+});
+// Search publicly listed businesses through Google Places. Results are suggestions only;
+// the workspace owner reviews and imports selected businesses before outreach.
+app.post('/api/sales-prospects/discover', auth, wrap(async (req,res) => {
+  const apiKey = process.env.GOOGLE_MAPS_API_KEY;
+  if (!apiKey) return bad(res, 'Business discovery is not configured yet. Add GOOGLE_MAPS_API_KEY to the backend environment.', 501);
+  const query = String(req.body?.query || '').trim().slice(0,180);
+  const location = String(req.body?.location || '').trim().slice(0,120);
+  const limit = Math.min(20, Math.max(1, Number(req.body?.limit) || 10));
+  if (query.length < 3) return bad(res, 'Enter an industry or business type to search.');
+  const textQuery = [query, location].filter(Boolean).join(' in ');
+  const response = await fetch('https://places.googleapis.com/v1/places:searchText', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey,
+      'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.websiteUri,places.nationalPhoneNumber,places.primaryType,places.googleMapsUri' },
+    body: JSON.stringify({ textQuery, pageSize: limit })
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = payload.error?.message || 'Business search provider returned an error.';
+    return bad(res, message.slice(0,300), response.status === 429 ? 429 : 502);
+  }
+  const places = Array.isArray(payload.places) ? payload.places : [];
+  res.json({ query: textQuery, count: places.length, results: places.map(place => ({
+    provider_id: place.id || '', company: place.displayName?.text || '',
+    website: place.websiteUri || '', phone: place.nationalPhoneNumber || '',
+    niche: String(place.primaryType || query).replace(/_/g,' '),
+    address: place.formattedAddress || '', maps_url: place.googleMapsUri || '',
+    source: 'google_places', estimated_value: 249,
+    notes: [place.formattedAddress, place.googleMapsUri ? `Google Maps: ${place.googleMapsUri}` : ''].filter(Boolean).join('\n')
+  })).filter(p => p.company) });
+}));
+
+app.post('/api/sales-prospects/import', auth, wrap(async (req,res) => {
+  const input=Array.isArray(req.body?.prospects)?req.body.prospects:[];
+  if(!input.length) return bad(res,'Upload a CSV containing at least one business prospect.');
+  if(input.length>500) return bad(res,'Import up to 500 prospects at a time.');
+  let imported=0,duplicates=0,invalid=0;
+  for(const raw of input){
+    const p=prospectClean(raw||{});
+    if(!p.company || (p.email && !EMAIL_RE.test(p.email))){invalid++;continue;}
+    const websiteKey=p.website.toLowerCase().replace(/^https?:\/\//,'').replace(/^www\./,'').replace(/\/$/,'');
+    const existing=await q(`SELECT id FROM sales_prospects WHERE workspace_id=$1 AND (
+      ($2<>'' AND lower(email)=$2) OR ($3<>'' AND regexp_replace(regexp_replace(lower(website),'^https?://(www\\.)?','',''),'/+$','','')=$3) OR ($2='' AND $3='' AND lower(trim(company))=lower(trim($4)))
+    ) LIMIT 1`,[req.workspaceId,p.email,websiteKey,p.company]);
+    if(existing.rowCount){duplicates++;continue;}
+    const inserted=await q(`INSERT INTO sales_prospects(workspace_id,company,website,contact_name,email,phone,niche,estimated_value,stage,source,notes,next_followup)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,stage,created_at`,
+      [req.workspaceId,p.company,p.website,p.contact_name,p.email,p.phone,p.niche,p.estimated_value,p.stage,p.source||'csv_import',p.notes,p.next_followup]);
+    if(inserted.rows[0].stage==='won') await q('UPDATE sales_prospects SET won_at=created_at WHERE id=$1 AND workspace_id=$2',[inserted.rows[0].id,req.workspaceId]);
+    imported++;
+  }
+  res.status(201).json({ok:true,received:input.length,imported,duplicates,invalid});
+}));
+
+app.post('/api/sales-prospects/:id/analyze', auth, wrap(async (req,res) => {
+  const found=await q('SELECT id,website,company FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  const p=found.rows[0]; if(!p) return bad(res,'Prospect not found.',404);
+  if(!p.website) return bad(res,'Add a public HTTPS website before running the review.');
+  let page,analysis;
+  try { page=await fetchPublicHtml(p.website); analysis=reviewWebsite(page.html,page.url); }
+  catch(e){ return bad(res,`Website review failed: ${String(e.message||'Unable to fetch website').slice(0,220)}`,422); }
+  const {rows}=await q(`UPDATE sales_prospects SET website=$1,website_analysis=$2::jsonb,analyzed_at=now(),fit_score=$3,updated_at=now()
+    WHERE id=$4 AND workspace_id=$5 RETURNING id,company,website,website_analysis,analyzed_at,fit_score`,[page.url,JSON.stringify(analysis),analysis.fit_score,p.id,req.workspaceId]);
+  res.json(rows[0]);
+}));
+app.post('/api/sales-prospects/:id/proposal', auth, wrap(async (req,res) => {
+  const {rows}=await q('SELECT * FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  const p=rows[0]; if(!p) return bad(res,'Prospect not found.',404);
+  const a=p.website_analysis||{}; const gaps=Array.isArray(a.potential_gaps)?a.potential_gaps:[];
+  const biz=String(req.body?.business_name||req.user.biz||'LeadRescue').trim().slice(0,100);
+  const issue=gaps.length?gaps.slice(0,3).join(', ').toLowerCase():'opportunities to improve enquiry handling';
+  const subject=`A practical enquiry follow-up idea for ${p.company}`;
+  const body=`Hi ${p.contact_name? p.contact_name.split(/\s+/)[0] : `${p.company} team`},\n\nI took a brief look at your public website and noted a few areas worth checking around ${issue}. This is only an automated review of the public page, so I would want to confirm the details with your team before making any assumptions.\n\n${biz} helps businesses organize incoming enquiries and follow up consistently across email and WhatsApp, so fewer interested prospects are left waiting.\n\nA sensible next step would be a short 15-minute walkthrough using a sample enquiry journey. We can map where enquiries arrive, who follows up, and what should happen when a prospect does not respond.\n\nWould you be open to a brief conversation?\n\nBest,\n${biz}`;
+  res.json({company:p.company,subject,body,website_review:a.reviewed_at?{fit_score:a.fit_score,potential_gaps:gaps,disclaimer:a.disclaimer}:null,disclaimer:'This is an editable proposal draft, not a verified audit or proof of missed leads. Validate observations and personalize before sending.'});
+}));
+
+app.get('/api/sales-revenue-dashboard', auth, wrap(async (req,res) => {
+  const summary = await q(`SELECT
+    COUNT(*)::int AS total_prospects,
+    COUNT(*) FILTER (WHERE stage NOT IN ('won','lost'))::int AS active_prospects,
+    COALESCE(SUM(estimated_value) FILTER (WHERE stage NOT IN ('won','lost')),0)::numeric AS pipeline_value,
+    COUNT(*) FILTER (WHERE stage='won')::int AS won_count,
+    COALESCE(SUM(estimated_value) FILTER (WHERE stage='won'),0)::numeric AS won_value,
+    COALESCE(SUM(estimated_value) FILTER (WHERE stage='won' AND won_at >= date_trunc('month',now())),0)::numeric AS won_this_month,
+    COUNT(*) FILTER (WHERE stage IN ('contacted','replied','meeting','proposal','won','lost'))::int AS contacted_count,
+    COUNT(*) FILTER (WHERE stage IN ('replied','meeting','proposal','won'))::int AS engaged_count,
+    COUNT(*) FILTER (WHERE stage IN ('meeting','proposal','won'))::int AS meeting_or_later_count,
+    COUNT(*) FILTER (WHERE stage='proposal')::int AS proposal_count,
+    COUNT(*) FILTER (WHERE stage='meeting')::int AS meeting_count,
+    COUNT(*) FILTER (WHERE stage='replied')::int AS replied_count,
+    COUNT(*) FILTER (WHERE next_followup < CURRENT_DATE AND stage NOT IN ('won','lost'))::int AS overdue_followups
+    FROM sales_prospects WHERE workspace_id=$1`,[req.workspaceId]);
+  const stages = await q(`SELECT stage,COUNT(*)::int AS count,COALESCE(SUM(estimated_value),0)::numeric AS value
+    FROM sales_prospects WHERE workspace_id=$1 GROUP BY stage`,[req.workspaceId]);
+  const monthly = await q(`WITH months AS (SELECT generate_series(date_trunc('month',now())-interval '5 months',date_trunc('month',now()),interval '1 month') AS month)
+    SELECT to_char(months.month,'YYYY-MM') AS month_key,to_char(months.month,'Mon YYYY') AS label,
+      COALESCE(SUM(p.estimated_value),0)::numeric AS revenue,COUNT(p.id)::int AS deals
+    FROM months LEFT JOIN sales_prospects p ON p.workspace_id=$1 AND p.stage='won' AND p.won_at>=months.month AND p.won_at<months.month+interval '1 month'
+    GROUP BY months.month ORDER BY months.month`,[req.workspaceId]);
+  const queue = await q(`SELECT o.id,o.prospect_id,o.channel,o.step_no,o.scheduled_at,o.subject,p.company,p.email,p.outreach_opted_out_at
+    FROM sales_outreach_queue o JOIN sales_prospects p ON p.id=o.prospect_id
+    WHERE o.workspace_id=$1 AND o.status='scheduled'
+    ORDER BY o.scheduled_at ASC LIMIT 12`,[req.workspaceId]);
+  res.json({summary:summary.rows[0],stages:stages.rows,monthly:monthly.rows,upcoming:queue.rows});
+}));
+
+app.get('/api/sales-prospects', auth, wrap(async (req,res) => {
+  const { rows } = await q(`SELECT p.*,
+    (SELECT COUNT(*)::int FROM sales_prospect_activities a WHERE a.prospect_id=p.id) AS activity_count
+    FROM sales_prospects p WHERE p.workspace_id=$1
+    ORDER BY CASE WHEN p.next_followup IS NOT NULL AND p.next_followup<=CURRENT_DATE AND p.stage NOT IN ('won','lost') THEN 0 ELSE 1 END,
+    p.updated_at DESC LIMIT 500`,[req.workspaceId]);
+  res.json(rows);
+}));
+app.post('/api/sales-prospects', auth, wrap(async (req,res) => {
+  const p=prospectClean(req.body||{});
+  if(!p.company) return bad(res,'Company name is required.');
+  if(p.email && !EMAIL_RE.test(p.email)) return bad(res,'Enter a valid email address.');
+  const {rows}=await q(`INSERT INTO sales_prospects(workspace_id,company,website,contact_name,email,phone,niche,estimated_value,stage,source,notes,next_followup)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    [req.workspaceId,p.company,p.website,p.contact_name,p.email,p.phone,p.niche,p.estimated_value,p.stage,p.source,p.notes,p.next_followup]);
+  if(p.stage==='won') await q('UPDATE sales_prospects SET won_at=created_at WHERE id=$1 AND workspace_id=$2',[rows[0].id,req.workspaceId]);
+  res.status(201).json(rows[0]);
+}));
+app.patch('/api/sales-prospects/:id', auth, wrap(async (req,res) => {
+  const p=prospectClean(req.body||{});
+  if(!p.company) return bad(res,'Company name is required.');
+  if(p.email && !EMAIL_RE.test(p.email)) return bad(res,'Enter a valid email address.');
+  const {rows}=await q(`UPDATE sales_prospects SET company=$1,website=$2,contact_name=$3,email=$4,phone=$5,niche=$6,
+    estimated_value=$7,stage=$8,won_at=CASE WHEN $8='won' AND stage<>'won' THEN now() WHEN $8<>'won' THEN NULL ELSE won_at END,
+    source=$9,notes=$10,next_followup=$11,updated_at=now()
+    WHERE id=$12 AND workspace_id=$13 RETURNING *`,
+    [p.company,p.website,p.contact_name,p.email,p.phone,p.niche,p.estimated_value,p.stage,p.source,p.notes,p.next_followup,req.params.id,req.workspaceId]);
+  if(!rows[0]) return bad(res,'Prospect not found.',404);
+  res.json(rows[0]);
+}));
+app.delete('/api/sales-prospects/:id', auth, wrap(async (req,res) => {
+  const r=await q('DELETE FROM sales_prospects WHERE id=$1 AND workspace_id=$2 RETURNING id',[req.params.id,req.workspaceId]);
+  if(!r.rowCount) return bad(res,'Prospect not found.',404);
+  res.json({ok:true});
+}));
+app.get('/api/sales-prospects/:id/activities', auth, wrap(async (req,res) => {
+  const {rows}=await q(`SELECT a.* FROM sales_prospect_activities a JOIN sales_prospects p ON p.id=a.prospect_id
+    WHERE a.prospect_id=$1 AND a.workspace_id=$2 ORDER BY a.created_at DESC LIMIT 100`,[req.params.id,req.workspaceId]);
+  res.json(rows);
+}));
+app.post('/api/sales-prospects/:id/activities', auth, wrap(async (req,res) => {
+  const kind=['note','email','linkedin','call','meeting','stage_change','reply','proposal'].includes(req.body?.kind)?req.body.kind:'note';
+  const body=String(req.body?.body||'').trim().slice(0,5000);
+  if(!body) return bad(res,'Activity details are required.');
+  const p=await q('SELECT id FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  if(!p.rowCount) return bad(res,'Prospect not found.',404);
+  const {rows}=await q(`INSERT INTO sales_prospect_activities(workspace_id,prospect_id,kind,body)
+    VALUES($1,$2,$3,$4) RETURNING *`,[req.workspaceId,req.params.id,kind,body]);
+  if(['email','linkedin','call','meeting','reply','proposal'].includes(kind)) await q(`UPDATE sales_prospects SET last_contact_at=now(),updated_at=now(),
+    stage=CASE WHEN $3='reply' THEN 'replied' WHEN $3='meeting' THEN 'meeting' WHEN $3='proposal' THEN 'proposal' WHEN stage='researching' THEN 'contacted' ELSE stage END WHERE id=$1 AND workspace_id=$2`,[req.params.id,req.workspaceId,kind]);
+  res.status(201).json(rows[0]);
+}));
+// Human-approved outreach sequence and follow-up scheduler. This queue never sends messages.
+app.post('/api/sales-prospects/:id/outreach-sequence', auth, wrap(async (req,res) => {
+  const {rows}=await q('SELECT * FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  const p=rows[0]; if(!p) return bad(res,'Prospect not found.',404);
+  if(p.outreach_opted_out_at) return bad(res,'This prospect has opted out. Outreach is blocked.',409);
+  const first=p.contact_name ? p.contact_name.trim().split(/\s+/)[0] : `${p.company} team`;
+  const biz=String(req.body?.business_name||req.user.biz||'LeadRescue').trim().slice(0,100);
+  const gaps=Array.isArray(p.website_analysis?.potential_gaps)?p.website_analysis.potential_gaps.slice(0,2):[];
+  const issue=gaps.length?`I noticed a couple of public website details worth checking: ${gaps.join(' and ').toLowerCase()}.`:'I wanted to ask how your team currently handles new enquiries and follow-ups.';
+  const steps=[
+    {step:1,channel:'email',delay_days:0,subject:`A practical enquiry follow-up idea for ${p.company}`,body:`Hi ${first},\n\n${issue}\n\n${biz} helps businesses organize incoming enquiries and follow up consistently across email and WhatsApp. I would be interested in learning how your team currently handles new enquiries and whether a simple workflow could save time.\n\nWould a brief 15-minute conversation be useful?\n\nBest,\n${biz}`},
+    {step:2,channel:'email',delay_days:3,subject:`Re: enquiry follow-up at ${p.company}`,body:`Hi ${first},\n\nJust following up on my note. If enquiries arrive through several channels, it can be difficult to ensure every interested person receives a timely response.\n\nI can show you a short example of a shared follow-up workflow. Would next week suit?\n\nBest,\n${biz}`},
+    {step:3,channel:'linkedin',delay_days:7,subject:'LinkedIn connection note',body:`Hi ${first}, I work with businesses on practical enquiry follow-up automation. I would be glad to connect and learn how ${p.company} handles incoming enquiries. — ${biz}`}
+  ];
+  res.json({prospect_id:p.id,company:p.company,steps,disclaimer:'Drafts only. Verify claims and recipient details, establish a lawful basis before contacting, and respect opt-outs. No message is sent by LeadRescue.'});
+}));
+app.post('/api/sales-prospects/:id/outreach-schedule', auth, wrap(async (req,res) => {
+  const {rows}=await q('SELECT id,outreach_opted_out_at,outreach_permission_basis FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  if(!rows[0]) return bad(res,'Prospect not found.',404);
+  if(rows[0].outreach_opted_out_at) return bad(res,'This prospect has opted out. Outreach is blocked.',409);
+  if(!String(rows[0].outreach_permission_basis||'').trim()) return bad(res,'Record the documented permission or lawful-basis notes before scheduling outreach.',409);
+  const items=Array.isArray(req.body?.items)?req.body.items:[];
+  if(!items.length||items.length>5) return bad(res,'Schedule between 1 and 5 follow-up steps.');
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const locked=await client.query('SELECT outreach_opted_out_at,outreach_permission_basis FROM sales_prospects WHERE id=$1 AND workspace_id=$2 FOR UPDATE',[req.params.id,req.workspaceId]);
+    if(!locked.rows[0]) throw new Error('Prospect not found.');
+    if(locked.rows[0].outreach_opted_out_at) throw new Error('This prospect has opted out. Outreach is blocked.');
+    if(!String(locked.rows[0].outreach_permission_basis||'').trim()) throw new Error('Record the documented permission or lawful-basis notes before scheduling outreach.');
+    const saved=[];
+    for(const item of items){
+      const step=Number(item.step),channel=['email','linkedin','call'].includes(item.channel)?item.channel:null;
+      const when=new Date(item.scheduled_at);
+      if(!channel||!Number.isInteger(step)||step<1||step>5||Number.isNaN(when.getTime())) throw new Error('Each step needs a valid channel, step number and schedule date.');
+      if(when.getTime()<Date.now()-60000) throw new Error('Follow-up dates must be in the future.');
+      const subject=String(item.subject||'').slice(0,240),body=String(item.body||'').trim().slice(0,5000);
+      if(!body) throw new Error('Each scheduled step needs an approved draft body.');
+      const r=await client.query(`INSERT INTO sales_outreach_queue(workspace_id,prospect_id,channel,step_no,scheduled_at,subject,body)
+        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,prospect_id,channel,step_no)
+        DO UPDATE SET scheduled_at=EXCLUDED.scheduled_at,subject=EXCLUDED.subject,body=EXCLUDED.body,status='scheduled',updated_at=now()
+        RETURNING *`,[req.workspaceId,req.params.id,channel,step,when.toISOString(),subject,body]);
+      saved.push(r.rows[0]);
+    }
+    await client.query('COMMIT'); res.status(201).json({ok:true,scheduled:saved});
+  } catch(e){await client.query('ROLLBACK');return bad(res,e.message||'Unable to schedule follow-ups.');}
+  finally{client.release();}
+}));
+app.get('/api/sales-outreach-queue', auth, wrap(async (req,res)=>{
+  const {rows}=await q(`SELECT o.*,p.company,p.email,p.outreach_opted_out_at FROM sales_outreach_queue o JOIN sales_prospects p ON p.id=o.prospect_id
+    WHERE o.workspace_id=$1 ORDER BY CASE WHEN o.status='scheduled' THEN 0 ELSE 1 END,o.scheduled_at ASC LIMIT 300`,[req.workspaceId]);
+  res.json(rows);
+}));
+app.patch('/api/sales-outreach-queue/:id', auth, wrap(async (req,res)=>{
+  const action=String(req.body?.action||'');
+  if(!['sent','cancelled','skipped'].includes(action)) return bad(res,'Choose sent, cancelled or skipped.');
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const found=await client.query(`SELECT o.*,p.outreach_opted_out_at FROM sales_outreach_queue o JOIN sales_prospects p ON p.id=o.prospect_id
+      WHERE o.id=$1 AND o.workspace_id=$2 FOR UPDATE OF o,p`,[req.params.id,req.workspaceId]);
+    const item=found.rows[0]; if(!item){await client.query('ROLLBACK');return bad(res,'Scheduled outreach not found.',404);}
+    if(item.status!=='scheduled'){await client.query('ROLLBACK');return bad(res,'This item is no longer scheduled.',409);}
+    if(action==='sent'&&item.outreach_opted_out_at){await client.query('ROLLBACK');return bad(res,'Prospect opted out; sending is blocked.',409);}
+    const upd=await client.query(`UPDATE sales_outreach_queue SET status=$1,updated_at=now() WHERE id=$2 RETURNING *`,[action,req.params.id]);
+    if(action==='sent'){
+      await client.query(`INSERT INTO sales_prospect_activities(workspace_id,prospect_id,kind,body) VALUES($1,$2,$3,$4)`,[req.workspaceId,item.prospect_id,item.channel,`Step ${item.step_no} marked as sent by user. ${item.subject}`]);
+      await client.query(`UPDATE sales_prospects SET last_contact_at=now(),stage=CASE WHEN stage='researching' OR stage='qualified' THEN 'contacted' ELSE stage END,updated_at=now() WHERE id=$1 AND workspace_id=$2`,[item.prospect_id,req.workspaceId]);
+    }
+    await client.query('COMMIT');res.json(upd.rows[0]);
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
+app.post('/api/sales-prospects/:id/opt-out', auth, wrap(async (req,res)=>{
+  const {rows}=await q(`UPDATE sales_prospects SET outreach_opted_out_at=COALESCE(outreach_opted_out_at,now()),next_followup=NULL,updated_at=now()
+    WHERE id=$1 AND workspace_id=$2 RETURNING id,company,outreach_opted_out_at`,[req.params.id,req.workspaceId]);
+  if(!rows[0]) return bad(res,'Prospect not found.',404);
+  await q(`UPDATE sales_outreach_queue SET status='cancelled',updated_at=now() WHERE prospect_id=$1 AND workspace_id=$2 AND status='scheduled'`,[req.params.id,req.workspaceId]);
+  res.json({ok:true,prospect:rows[0],message:'Opt-out recorded; all scheduled outreach cancelled.'});
+}));
+app.post('/api/sales-prospects/:id/permission-basis', auth, wrap(async (req,res)=>{
+  const basis=String(req.body?.basis||'').trim().slice(0,500);
+  const {rows}=await q(`UPDATE sales_prospects SET outreach_permission_basis=$1,updated_at=now() WHERE id=$2 AND workspace_id=$3 RETURNING id,outreach_permission_basis`,[basis,req.params.id,req.workspaceId]);
+  if(!rows[0]) return bad(res,'Prospect not found.',404);res.json(rows[0]);
+}));
+
+// ---- Sales installation delivery and payment ledger (manual payment recording) ----
+app.get('/api/sales-installations', auth, wrap(async (req,res)=>{
+  const {rows}=await q(`SELECT i.*,p.company,p.contact_name,p.email,p.phone,
+    COALESCE((SELECT SUM(pm.amount) FROM sales_installation_payments pm WHERE pm.installation_id=i.id AND pm.workspace_id=i.workspace_id),0)::numeric AS paid_amount,
+    COALESCE((SELECT COUNT(*) FROM sales_installation_tasks t WHERE t.installation_id=i.id AND t.workspace_id=i.workspace_id AND t.status='done'),0)::int AS completed_tasks,
+    COALESCE((SELECT COUNT(*) FROM sales_installation_tasks t WHERE t.installation_id=i.id AND t.workspace_id=i.workspace_id),0)::int AS total_tasks
+    FROM sales_installations i JOIN sales_prospects p ON p.id=i.prospect_id
+    WHERE i.workspace_id=$1 ORDER BY i.created_at DESC`,[req.workspaceId]);
+  res.json(rows.map(x=>({...x,balance:Math.max(0,Number(x.agreed_amount)-Number(x.paid_amount))})));
+}));
+app.post('/api/sales-installations', auth, wrap(async (req,res)=>{
+  const prospectId=Number(req.body?.prospect_id), amount=Number(req.body?.agreed_amount);
+  if(!Number.isInteger(prospectId)||prospectId<1) return bad(res,'Choose a valid won prospect.');
+  if(!Number.isFinite(amount)||amount<=0||amount>1000000000) return bad(res,'Enter a valid agreed installation amount.');
+  const currency=String(req.body?.currency||'USD').trim().toUpperCase();
+  if(!/^[A-Z]{3}$/.test(currency)) return bad(res,'Currency must be a three-letter code.');
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const prospect=(await client.query(`SELECT id,company,stage FROM sales_prospects WHERE id=$1 AND workspace_id=$2 FOR UPDATE`,[prospectId,req.workspaceId])).rows[0];
+    if(!prospect){await client.query('ROLLBACK');return bad(res,'Prospect not found.',404);}
+    if(prospect.stage!=='won'){await client.query('ROLLBACK');return bad(res,'Move the prospect to Won after the customer accepts the offer.');}
+    const existing=(await client.query('SELECT id FROM sales_installations WHERE workspace_id=$1 AND prospect_id=$2',[req.workspaceId,prospectId])).rows[0];
+    if(existing){await client.query('ROLLBACK');return bad(res,'An installation already exists for this prospect.',409);}
+    const ins=(await client.query(`INSERT INTO sales_installations(workspace_id,prospect_id,package_name,agreed_amount,currency,start_date,target_date,scope,notes)
+      VALUES($1,$2,$3,$4,$5,COALESCE($6::date,CURRENT_DATE),$7::date,$8,$9) RETURNING *`,[
+      req.workspaceId,prospectId,String(req.body?.package_name||'Growth installation').trim().slice(0,120),amount,currency,
+      /^\d{4}-\d{2}-\d{2}$/.test(req.body?.start_date||'')?req.body.start_date:null,
+      /^\d{4}-\d{2}-\d{2}$/.test(req.body?.target_date||'')?req.body.target_date:null,
+      String(req.body?.scope||'Lead capture review, follow-up workflow setup, testing and handover.').slice(0,4000),String(req.body?.notes||'').slice(0,4000)
+    ])).rows[0];
+    const tasks=[
+      ['Confirm customer goals and success measures','Document the channels, enquiry volume, response expectations and desired outcomes.'],
+      ['Collect access and integration requirements','Confirm authorized access to email, WhatsApp and existing lead sources. Never request passwords in notes.'],
+      ['Map the enquiry journey','Document where enquiries arrive, who owns them and what follow-up should happen.'],
+      ['Configure LeadRescue workspace','Set business details, users, lead stages and approved response tone.'],
+      ['Connect and verify lead sources','Connect only customer-authorized channels and test a sample enquiry.'],
+      ['Configure follow-up rules','Agree timing, message templates, opt-out handling and approval settings.'],
+      ['Run customer acceptance tests','Test lead capture, routing, drafts, follow-ups and reporting with the customer.'],
+      ['Train customer and hand over','Provide operating instructions, support contact and agreed maintenance schedule.']
+    ];
+    for(let i=0;i<tasks.length;i++) await client.query(`INSERT INTO sales_installation_tasks(workspace_id,installation_id,title,details,sort_order) VALUES($1,$2,$3,$4,$5)`,[req.workspaceId,ins.id,tasks[i][0],tasks[i][1],i+1]);
+    await client.query('COMMIT');res.status(201).json({...ins,paid_amount:0,balance:Number(ins.agreed_amount),completed_tasks:0,total_tasks:tasks.length});
+  }catch(e){await client.query('ROLLBACK');if(e.code==='23505')return bad(res,'An installation already exists for this prospect.',409);throw e;}finally{client.release();}
+}));
+app.patch('/api/sales-installations/:id', auth, wrap(async (req,res)=>{
+  const allowed=['onboarding','in_progress','completed','paused','cancelled'];
+  const status=allowed.includes(req.body?.status)?req.body.status:null;
+  if(!status) return bad(res,'Choose a valid installation status.');
+  if(status==='completed'){
+    const pending=await q(`SELECT COUNT(*)::int AS n FROM sales_installation_tasks WHERE installation_id=$1 AND workspace_id=$2 AND status NOT IN ('done','skipped')`,[req.params.id,req.workspaceId]);
+    if(!pending.rows[0] || Number(pending.rows[0].n)>0) return bad(res,'Complete or explicitly skip every onboarding task before marking the installation completed.');
+  }
+  const {rows}=await q(`UPDATE sales_installations SET status=$1,target_date=$2::date,scope=$3,notes=$4,updated_at=now()
+    WHERE id=$5 AND workspace_id=$6 RETURNING *`,[status,/^\d{4}-\d{2}-\d{2}$/.test(req.body?.target_date||'')?req.body.target_date:null,String(req.body?.scope||'').slice(0,4000),String(req.body?.notes||'').slice(0,4000),req.params.id,req.workspaceId]);
+  if(!rows[0])return bad(res,'Installation not found.',404);res.json(rows[0]);
+}));
+app.get('/api/sales-installations/:id/tasks', auth, wrap(async (req,res)=>{
+  const exists=await q('SELECT id FROM sales_installations WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  if(!exists.rows[0])return bad(res,'Installation not found.',404);
+  const {rows}=await q('SELECT * FROM sales_installation_tasks WHERE installation_id=$1 AND workspace_id=$2 ORDER BY sort_order',[req.params.id,req.workspaceId]);res.json(rows);
+}));
+app.patch('/api/sales-installation-tasks/:id', auth, wrap(async (req,res)=>{
+  const status=['pending','in_progress','done','skipped'].includes(req.body?.status)?req.body.status:null;
+  if(!status)return bad(res,'Choose a valid task status.');
+  const {rows}=await q(`UPDATE sales_installation_tasks SET status=$1,completed_at=CASE WHEN $1='done' THEN COALESCE(completed_at,now()) ELSE NULL END,updated_at=now()
+    WHERE id=$2 AND workspace_id=$3 RETURNING *`,[status,req.params.id,req.workspaceId]);
+  if(!rows[0])return bad(res,'Installation task not found.',404);res.json(rows[0]);
+}));
+app.get('/api/sales-installations/:id/payments', auth, wrap(async (req,res)=>{
+  const exists=await q('SELECT id FROM sales_installations WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  if(!exists.rows[0])return bad(res,'Installation not found.',404);
+  const {rows}=await q('SELECT * FROM sales_installation_payments WHERE installation_id=$1 AND workspace_id=$2 ORDER BY paid_at DESC,id DESC',[req.params.id,req.workspaceId]);res.json(rows);
+}));
+app.post('/api/sales-installations/:id/payments', auth, wrap(async (req,res)=>{
+  const amount=Number(req.body?.amount),method=['bank_transfer','mobile_money','card','cash','other'].includes(req.body?.method)?req.body.method:'other';
+  if(!Number.isFinite(amount)||amount<=0||amount>1000000000)return bad(res,'Enter a valid payment amount greater than zero.');
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const inst=(await client.query('SELECT id,currency,agreed_amount FROM sales_installations WHERE id=$1 AND workspace_id=$2 FOR UPDATE',[req.params.id,req.workspaceId])).rows[0];
+    if(!inst){await client.query('ROLLBACK');return bad(res,'Installation not found.',404);}
+    const paid=Number((await client.query('SELECT COALESCE(SUM(amount),0)::numeric AS total FROM sales_installation_payments WHERE installation_id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId])).rows[0].total);
+    if(amount>Number(inst.agreed_amount)-paid+0.000001){await client.query('ROLLBACK');return bad(res,`Payment exceeds the outstanding balance of ${(Number(inst.agreed_amount)-paid).toFixed(2)} ${inst.currency}.`);}
+    const payment=(await client.query(`INSERT INTO sales_installation_payments(workspace_id,installation_id,amount,currency,method,reference,paid_at,notes)
+      VALUES($1,$2,$3,$4,$5,$6,COALESCE($7::timestamptz,now()),$8) RETURNING *`,[req.workspaceId,req.params.id,amount,inst.currency,method,String(req.body?.reference||'').slice(0,160),req.body?.paid_at||null,String(req.body?.notes||'').slice(0,1000)])).rows[0];
+    await client.query('COMMIT');res.status(201).json(payment);
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
+app.get('/api/sales-installation-summary', auth, wrap(async (req,res)=>{
+  const totals=(await q(`SELECT COUNT(*)::int AS installations,COUNT(*) FILTER(WHERE status='completed')::int AS completed
+    FROM sales_installations WHERE workspace_id=$1`,[req.workspaceId])).rows[0];
+  const currencies=(await q(`SELECT i.currency,COALESCE(SUM(i.agreed_amount),0)::numeric AS contracted,
+    COALESCE(SUM(COALESCE(p.paid,0)),0)::numeric AS collected,
+    COALESCE(SUM(i.agreed_amount-COALESCE(p.paid,0)),0)::numeric AS outstanding
+    FROM sales_installations i LEFT JOIN LATERAL (SELECT SUM(amount) AS paid FROM sales_installation_payments WHERE installation_id=i.id AND workspace_id=i.workspace_id) p ON true
+    WHERE i.workspace_id=$1 GROUP BY i.currency ORDER BY i.currency`,[req.workspaceId])).rows;
+  res.json({...totals,currencies});
+}));
+
+app.post('/api/sales-prospects/:id/draft', auth, wrap(async (req,res) => {
+  const {rows}=await q('SELECT * FROM sales_prospects WHERE id=$1 AND workspace_id=$2',[req.params.id,req.workspaceId]);
+  const p=rows[0]; if(!p) return bad(res,'Prospect not found.',404);
+  const biz=String(req.body?.business_name||req.user.biz||'our team').slice(0,100);
+  const contact=p.contact_name ? `Hi ${p.contact_name.split(/\s+/)[0]}` : `Hello ${p.company} team`;
+  const niche=p.niche ? ` I noticed your work in ${p.niche.toLowerCase()}` : '';
+  const subject=`A quick idea for ${p.company}`;
+  const body=`${contact},\\n\\nI’m reaching out from ${biz}.${niche}. We help businesses recover enquiries that go quiet by setting up practical follow-up workflows across email and WhatsApp.\\n\\nI thought this could be relevant if your team is handling incoming enquiries, quotes or customer requests manually. We can show you a short example using a sample workflow—no changes to your existing systems required for the demo.\\n\\nWould a 15-minute conversation next week be useful?\\n\\nBest,\\n${biz}`;
+  res.json({subject,body,disclaimer:'Personalize this draft using verified details before sending. Only contact people where you have a lawful basis and respect opt-outs.'});
 }));
 
 // ---- Leads ----

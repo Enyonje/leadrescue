@@ -6,6 +6,10 @@ import Connect from './Connect.jsx';
 import AutonomySettings from './Autonomy.jsx';
 import Credits from './Credits.jsx';
 import { RevenueHero, Diagnostics } from './Insights.jsx';
+import SalesProspects from './SalesProspects.jsx';
+import RevenueDashboard from './RevenueDashboard.jsx';
+import Installations from './Installations.jsx';
+import SalesKit from './SalesKit.jsx';
 
 const STATUSES = ['new', 'contacted', 'quote sent', 'meeting booked', 'won', 'lost'];
 const PLANS = [
@@ -32,7 +36,7 @@ export default function App() {
   if (!ready) return <p className="center">Loading…</p>;
   if (!user) return <Auth onAuth={(t, u) => { tok.set(t); workspace.set(u.workspace?.id); setUser(u); }} />;
 
-  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['actions', 'Action Center'], ['connect', 'Connect'], ['agency', 'Agency'], ['price', 'Pricing'], ['settings','Settings']];
+  const tabs = [['dash', 'Dashboard'], ['leads', 'Leads'], ['sales', 'Sales Pipeline'], ['revenue', 'Revenue'], ['installations', 'Onboarding'], ['saleskit', 'Sales Kit'], ['actions', 'Action Center'], ['connect', 'Connect'], ['agency', 'Agency'], ['price', 'Pricing'], ['settings','Settings']];
   const logout = () => { tok.set(null); workspace.set(null); setUser(null); setWorkspaces([]); };
   const refreshUser = () => api('/me').then(setUser);
   const switchWorkspace = async id => { workspace.set(id); const u = await api('/me'); setUser(u); setView('dash'); };
@@ -49,6 +53,10 @@ export default function App() {
       <main>
         {view === 'dash' && <Dashboard key={user.workspace?.id} user={user} setUser={setUser} go={setView} />}
         {view === 'leads' && <Leads key={user.workspace?.id} user={user} go={setView} />}
+        {view === 'sales' && <SalesProspects key={user.workspace?.id} />}
+        {view === 'revenue' && <RevenueDashboard key={user.workspace?.id} />}
+        {view === 'installations' && <Installations key={user.workspace?.id} />}
+        {view === 'saleskit' && <SalesKit key={user.workspace?.id} />}
         {view === 'actions' && <ActionCenter key={user.workspace?.id} FollowUps={FollowUps} go={setView} />}
         {view === 'connect' && <Connect key={user.workspace?.id} />}
         {view === 'follow' && <FollowUps key={user.workspace?.id} />}
