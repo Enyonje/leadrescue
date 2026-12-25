@@ -145,3 +145,11 @@ Tests: `cd server && npm test` (set `DATABASE_URL` to a scratch Postgres to incl
 **Customer success autopilot** (everyone). A first-win checklist on the dashboard ("Send me a test rescue" creates a real lead from the customer's own email so they receive a real drafted reply), then automatic emails: welcome, day-1 test nudge, day-2 approval nudge, day-3 connect nudge, day-7 satisfaction check-in (one-click 1-5 rating, summarised for the operator), day-14 win-back. Each is sent once, only when relevant, and carries an unsubscribe link.
 
 **Access control.** `/api/sales-*` (CRM, discovery, revenue, onboarding, sales kit) and `/api/acquisition*` are operator-only. Previously every customer could see these tabs and call discovery, spending your Google Maps key.
+
+## v4.1: Sales Pipeline and Autopilot are now connected
+
+- **Imported prospects are adopted automatically.** Anyone you upload or add by hand is picked up by the autopilot: with an email and a lawful-basis note they are sequenced and emailed; with only a website, the autopilot finds a public email; imports skip the website-fit filter because you chose them. Set one default basis note (Autopilot tab) to unblock a whole list at once.
+- **Nothing is silent any more.** The Autopilot tab shows whether it can send right now (off, weekend, outside the window, cap reached, missing sender details or RESEND_API_KEY), what the last run did, how many emails are due, and each prospect that is not being contacted with the reason.
+- **Send now.** Email steps in the Sales Pipeline queue have a real "Send now" (compliant footer and unsubscribe included). "Mark as sent" remains for messages you send yourself.
+- **The scheduler survives sleeping hosts.** Timers die when a free host sleeps. Set `CRON_SECRET` and ping `/api/cron/tick?key=...` every 5-10 minutes; the server also runs a catch-up 20 seconds after every start.
+- Sending window is configurable (UTC hours), weekdays only. Enabling no longer requires discovery settings.

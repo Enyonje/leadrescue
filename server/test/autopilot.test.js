@@ -63,8 +63,8 @@ test('autopilot safety rules end to end', opts, async () => {
   const ws = (await q(`INSERT INTO workspaces(name,owner_user_id,plan) VALUES('Op',$1,'free') RETURNING id`, [u.id])).rows[0].id;
   assert.equal(isOperatorUser(u), true); assert.equal(isOperatorUser({ id: 1, email: 'someone@else.com' }), false);
   await q(`INSERT INTO acq_settings(workspace_id,enabled,config) VALUES($1,true,$2::jsonb)`, [ws, JSON.stringify({ sender_name: 'Evans', postal_address: '1 Moi Ave', reply_to: 'e@x.co', daily_send_cap: 2, send_hour_start: 6, send_hour_end: 15 })]);
-  const mk = async (name, email, site) => (await q(`INSERT INTO sales_prospects(workspace_id,company,website,email,stage,auto_status,fit_score,source,outreach_permission_basis,website_analysis) VALUES($1,$2,$3,$4,'qualified','ready',70,'autopilot_places','published on site','{"potential_gaps":["Phone number visible"]}') RETURNING id`, [ws, name, site, email])).rows[0].id;
-  const ids = [await mk(`A${tag}`, `a${tag}@alpha.co.ke`, 'https://alpha.co.ke'), await mk(`B${tag}`, `b${tag}@beta.co.ke`, 'https://beta.co.ke'), await mk(`C${tag}`, `c${tag}@gamma.co.ke`, 'https://gamma.co.ke')];
+  const mk = async (name, email, site, fit) => (await q(`INSERT INTO sales_prospects(workspace_id,company,website,email,stage,auto_status,fit_score,source,outreach_permission_basis,website_analysis) VALUES($1,$2,$3,$4,'qualified','ready',$5,'autopilot_places','published on site','{"potential_gaps":["Phone number visible"]}') RETURNING id`, [ws, name, site, email, fit])).rows[0].id; // distinct scores make the send order deterministic
+  const ids = [await mk(`A${tag}`, `a${tag}@alpha.co.ke`, 'https://alpha.co.ke', 90), await mk(`B${tag}`, `b${tag}@beta.co.ke`, 'https://beta.co.ke', 80), await mk(`C${tag}`, `c${tag}@gamma.co.ke`, 'https://gamma.co.ke', 70)];
   const st = await getSettings(ws);
   assert.equal(await sequenceTick(ws, st), 3);
   assert.equal(await sequenceTick(ws, st), 0, 'sequencing is idempotent');
@@ -80,7 +80,7 @@ test('autopilot safety rules end to end', opts, async () => {
   assert.equal(sentBodies.length, 2);
   assert.ok(sentBodies.every(b => b.headers['List-Unsubscribe'] && b.reply_to === 'e@x.co' && /Unsubscribe:/.test(b.text)));
 
-  const contacted = (await q(`SELECT id FROM sales_prospects WHERE id=ANY($1) AND stage='contacted'`, [ids])).rows.map(r => r.id);
+  const contacted = (await q(`SELECT id FROM sales_prospects WHERE id=ANY($1) AND stage='contacted' ORDER BY id`, [ids])).rows.map(r => r.id);
   assert.equal(contacted.length, 2);
   // opt-out stops everything for that prospect
   const optOut = contacted[0];

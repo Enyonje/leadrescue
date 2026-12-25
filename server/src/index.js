@@ -1006,6 +1006,19 @@ if (fs.existsSync(dist)) {
   app.get(/^\/app(?:\/.*)?$/, (_, res) => res.sendFile(path.join(dist, 'index.html')));
 }
 
+// Scheduler endpoint. Free hosts sleep and stop in-process timers, so an external pinger (cron-job.org, GitHub Actions, Render cron)
+// calling this every 5-10 minutes keeps the server awake AND runs every background worker.
+app.all('/api/cron/tick', wrap(async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) return bad(res, 'Set CRON_SECRET on the server to enable the scheduler endpoint.', 501);
+  const given = Buffer.from(String(req.get('x-cron-secret') || req.query.key || '')), want = Buffer.from(secret);
+  if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return res.status(401).json({ error: 'Unauthorized' });
+  const results = {};
+  for (const [name, fn] of [['deliver', deliverScheduled], ['auto_send', autoSendDue], ['fallback', fallbackScan], ['autopilot_cold', autopilotScan], ['digests', sendDigests], ['acquisition', runAcquisition], ['lifecycle', lifecycleTick]]) {
+    try { results[name] = (await fn()) ?? 'ok'; } catch (e) { results[name] = { error: e.message }; }
+  }
+  res.json({ ok: true, at: new Date().toISOString(), results });
+}));
 mountAcquisition(app, { auth, wrap, bad });
 mountLifecycle(app, { auth, wrap, bad });
 
@@ -1024,6 +1037,8 @@ export async function boot() {
   setInterval(() => autopilotScan().catch(e => console.error('Autopilot scan:', e.message)), Number(process.env.AUTOPILOT_INTERVAL_MS) || 3600000);
   setInterval(() => sendDigests().catch(e => console.error('Digest worker:', e.message)), Number(process.env.DIGEST_INTERVAL_MS) || 600000);
   await refreshOperator().catch(() => {});
+  // Catch up shortly after every (re)start, so a host that slept never leaves the autopilot idle until the next timer.
+  setTimeout(() => { runAcquisition().catch(e => console.error('Acquisition catch-up:', e.message)); lifecycleTick().catch(e => console.error('Lifecycle catch-up:', e.message)); }, 20000).unref();
   setInterval(() => runAcquisition().catch(e => console.error('Acquisition autopilot:', e.message)), Number(process.env.ACQUISITION_INTERVAL_MS) || 900000);
   setInterval(() => lifecycleTick().catch(e => console.error('Lifecycle worker:', e.message)), Number(process.env.LIFECYCLE_INTERVAL_MS) || 600000);
   return server;

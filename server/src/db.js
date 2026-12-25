@@ -256,6 +256,7 @@ export async function migrate() {
       enabled BOOLEAN NOT NULL DEFAULT false, config JSONB NOT NULL DEFAULT '{}'::jsonb,
       last_run_at TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE acq_settings ADD COLUMN IF NOT EXISTS last_summary JSONB;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS lifecycle_opt_out BOOLEAN NOT NULL DEFAULT false;
     CREATE TABLE IF NOT EXISTS lifecycle_events (
       id BIGSERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

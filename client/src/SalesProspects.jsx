@@ -40,6 +40,7 @@ export default function SalesProspects() {
   const [sequenceDates,setSequenceDates]=useState([]);
   const [queue,setQueue]=useState([]);
   const [queueBusy,setQueueBusy]=useState(false);
+  const [sendNote,setSendNote]=useState('');
 
   const load=()=>api('/sales-prospects').then(setRows).catch(e=>setError(e.message));
   const loadQueue=()=>api('/sales-outreach-queue').then(setQueue).catch(e=>setError(e.message));
@@ -66,6 +67,7 @@ export default function SalesProspects() {
   const makeProposal=async()=>{try{setProposal(await api(`/sales-prospects/${selected.id}/proposal`,{method:'POST',body:{}}));}catch(e){setError(e.message);}};
   const makeSequence=async()=>{try{const result=await api(`/sales-prospects/${selected.id}/outreach-sequence`,{method:'POST',body:{}});setSequence(result);setSequenceDates(result.steps.map((step,i)=>{const d=new Date(Date.now()+Math.max(1,step.delay_days)*86400000);d.setHours(10,0,0,0);return d.toISOString().slice(0,16);}));}catch(e){setError(e.message);}};
   const scheduleSequence=async()=>{if(!sequence)return;setQueueBusy(true);try{const items=sequence.steps.map((step,i)=>({...step,scheduled_at:new Date(sequenceDates[i]).toISOString()}));await api(`/sales-prospects/${selected.id}/outreach-schedule`,{method:'POST',body:{items}});setNotice('Follow-ups scheduled for manual review. LeadRescue will not send them automatically.');setSequence(null);await loadQueue();}catch(e){setError(e.message);}finally{setQueueBusy(false);}};
+  const sendNow=async(id)=>{setSendNote('');setError('');try{const r=await api(`/sales-outreach-queue/${id}/send`,{method:'POST'});setSendNote(`Sent to ${r.sent_to}.`);await loadQueue();await load();}catch(e){setError(e.message);}};
   const queueAction=async(id,action)=>{try{await api(`/sales-outreach-queue/${id}`,{method:'PATCH',body:{action}});await loadQueue();await load();}catch(e){setError(e.message);}};
   const optOut=async()=>{if(!confirm(`Record an outreach opt-out for ${selected.company}? This cancels all scheduled outreach.`))return;try{const result=await api(`/sales-prospects/${selected.id}/opt-out`,{method:'POST',body:{}});setSelected({...selected,...result.prospect});setSequence(null);await loadQueue();await load();setNotice(result.message);}catch(e){setError(e.message);}};
   const saveBasis=async e=>{const basis=e.target.value;try{await api(`/sales-prospects/${selected.id}/permission-basis`,{method:'POST',body:{basis}});setSelected({...selected,outreach_permission_basis:basis});}catch(err){setError(err.message);}};
@@ -95,11 +97,13 @@ export default function SalesProspects() {
     </div>
     <div className="card" style={{marginBottom:14}}>
       <div className="row" style={{justifyContent:'space-between',alignItems:'center'}}><b>Outreach follow-up queue</b><button onClick={loadQueue}>Refresh</button></div>
+      {sendNote&&<p className="ok">{sendNote}</p>}
+      <p className="mut small">"Send now" emails the prospect with your sender details and an unsubscribe link (set them in the Autopilot tab). Autopilot sends due email steps automatically when it is on.</p>
       <p className="mut small">Scheduled tasks are reminders only. Nothing is sent automatically; mark an item sent only after you have sent it yourself.</p>
       {queue.filter(x=>x.status==='scheduled').length===0?<p className="mut small">No follow-ups scheduled.</p>:queue.filter(x=>x.status==='scheduled').map(item=><div className="act" key={item.id}>
         <div className="row" style={{justifyContent:'space-between'}}><b>{item.company} · {item.channel} · Step {item.step_no}</b><span className="small">{new Date(item.scheduled_at).toLocaleString()}</span></div>
         <div className="mut small">{item.subject||'Manual follow-up'}{item.outreach_opted_out_at?' · OPTED OUT':''}</div>
-        <div className="row"><button onClick={()=>queueAction(item.id,'sent')} disabled={!!item.outreach_opted_out_at}>Mark sent</button><button onClick={()=>queueAction(item.id,'cancelled')}>Cancel</button><button onClick={()=>queueAction(item.id,'skipped')}>Skip</button></div>
+        <div className="row">{item.channel==='email'&&<button className="p" onClick={()=>sendNow(item.id)} disabled={!!item.outreach_opted_out_at}>Send now</button>}<button onClick={()=>queueAction(item.id,'sent')} disabled={!!item.outreach_opted_out_at}>Mark as sent (I sent it myself)</button><button onClick={()=>queueAction(item.id,'cancelled')}>Cancel</button><button onClick={()=>queueAction(item.id,'skipped')}>Skip</button></div>
       </div>)}
     </div>
     <div className="card" style={{marginBottom:14}}>

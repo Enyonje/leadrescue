@@ -8,7 +8,7 @@ import { signToken, verifyToken } from './tokens.js';
 const APP_URL = () => (process.env.APP_URL || 'https://leadrescue.nexusthecore.com').replace(/\/$/, '');
 const PUBLIC = () => (process.env.API_PUBLIC_URL || APP_URL()).replace(/\/$/, '');
 const FREEMAIL = new Set(['gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'me.com', 'live.com', 'msn.com', 'aol.com', 'proton.me', 'protonmail.com', 'yahoo.co.uk']);
-const DEFAULTS = { niches: [], locations: [], daily_discover: 10, daily_send_cap: 15, min_fit: 55, sender_name: '', postal_address: '', reply_to: '', send_hour_start: 6, send_hour_end: 15, cursor: 0 };
+const DEFAULTS = { niches: [], locations: [], daily_discover: 10, daily_send_cap: 15, min_fit: 55, sender_name: '', postal_address: '', reply_to: '', send_hour_start: 6, send_hour_end: 15, cursor: 0, import_basis: '' };
 const STOP_STAGES = ['replied', 'meeting', 'proposal', 'won', 'lost'];
 
 // ---- Operator identity (the person whose workspace runs the autopilot) ----
@@ -29,8 +29,8 @@ async function operatorWorkspaceId() {
 }
 
 export async function getSettings(wsId) {
-  const { rows } = await q('SELECT enabled,config,last_run_at FROM acq_settings WHERE workspace_id=$1', [wsId]);
-  return { enabled: Boolean(rows[0]?.enabled), last_run_at: rows[0]?.last_run_at || null, config: { ...DEFAULTS, ...(rows[0]?.config || {}) } };
+  const { rows } = await q('SELECT enabled,config,last_run_at,last_summary FROM acq_settings WHERE workspace_id=$1', [wsId]);
+  return { enabled: Boolean(rows[0]?.enabled), last_run_at: rows[0]?.last_run_at || null, last_summary: rows[0]?.last_summary || null, config: { ...DEFAULTS, ...(rows[0]?.config || {}) } };
 }
 const patchConfig = (wsId, patch) => q(`INSERT INTO acq_settings(workspace_id,config) VALUES($1,$2::jsonb) ON CONFLICT (workspace_id) DO UPDATE SET config=acq_settings.config||$2::jsonb, updated_at=now()`, [wsId, JSON.stringify(patch)]);
 
@@ -49,8 +49,8 @@ export async function searchPlaces(textQuery, limit = 10) {
 }
 const hostOf = w => { try { return new URL(/^https?:/i.test(w) ? w : 'https://' + w).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
 
-async function discoverTick(wsId, st) {
-  const c = st.config;
+async function discoverTick(wsId, st, deps = {}) {
+  const c = st.config, search = deps.searchPlaces || searchPlaces;
   if (!c.niches.length || !c.locations.length) return 0;
   const today = (await q(`SELECT count(*)::int AS n FROM sales_prospects WHERE workspace_id=$1 AND source='autopilot_places' AND created_at>=date_trunc('day', now() AT TIME ZONE 'utc')`, [wsId])).rows[0].n;
   const room = Math.min(c.daily_discover - today, 20);
@@ -59,7 +59,7 @@ async function discoverTick(wsId, st) {
   const query = combos[c.cursor % combos.length];
   await patchConfig(wsId, { cursor: (c.cursor + 1) % combos.length });
   let added = 0;
-  for (const p of await searchPlaces(query, room)) {
+  for (const p of await search(query, room)) {
     const host = hostOf(p.website); if (!host) continue; // no website means nothing public to review or contact
     const dup = await q(`SELECT 1 FROM sales_prospects WHERE workspace_id=$1 AND (regexp_replace(regexp_replace(lower(website),'^https?://(www\\.)?',''),'/.*$','')=$2 OR lower(trim(company))=lower(trim($3))) LIMIT 1`, [wsId, host, p.company]);
     if (dup.rowCount) continue;
@@ -71,22 +71,23 @@ async function discoverTick(wsId, st) {
 }
 
 // ---- Review a site and find one public business email ----
-async function enrichTick(wsId, st, limit = 5) {
-  const { rows } = await q(`SELECT id,website FROM sales_prospects WHERE workspace_id=$1 AND auto_status='new' AND website<>'' ORDER BY id LIMIT $2`, [wsId, limit]);
+async function enrichTick(wsId, st, limit = 5, deps = {}) {
+  const find = deps.findContact || findContact;
+  const { rows } = await q(`SELECT id,website,source FROM sales_prospects WHERE workspace_id=$1 AND auto_status='new' AND website<>'' ORDER BY id LIMIT $2`, [wsId, limit]);
   let ready = 0;
   for (const p of rows) {
     const claim = await q(`UPDATE sales_prospects SET auto_status='enriching' WHERE id=$1 AND auto_status='new' RETURNING id`, [p.id]);
     if (!claim.rowCount) continue;
     let status = 'failed', fields = {};
     try {
-      const c = await findContact(p.website);
+      const c = await find(p.website);
       if (c?.blocked) status = 'robots_blocked';
       else if (!c) status = 'unreachable';
       else {
         const fit = c.review.fit_score;
         fields = { review: c.review, fit };
         if (!c.email) status = 'no_email';
-        else if (fit < st.config.min_fit) status = 'low_fit';
+        else if (fit < st.config.min_fit && p.source === 'autopilot_places') status = 'low_fit'; // prospects you imported yourself skip the fit filter
         else { status = 'ready'; fields.email = c.email; fields.source = c.source_url; ready++; }
       }
     } catch (e) { status = 'failed'; }
@@ -162,22 +163,70 @@ export async function sendTick(wsId, st, now = new Date()) {
   return sent;
 }
 
+/** Pull prospects the operator imported or added by hand into the autopilot, so uploading a list is enough. */
+export async function adoptTick(wsId, st) {
+  const { rows } = await q(`SELECT id,email,website,stage,outreach_permission_basis AS basis FROM sales_prospects
+    WHERE workspace_id=$1 AND source<>'autopilot_places' AND auto_status IN ('','needs_basis') AND outreach_opted_out_at IS NULL AND stage<>ALL($2) LIMIT 300`, [wsId, STOP_STAGES]);
+  let ready = 0;
+  for (const p of rows) {
+    const hasEmail = /^\S+@\S+\.\S+$/.test(p.email || '');
+    let basis = String(p.basis || '').trim(), status;
+    if (p.stage === 'contacted') status = 'manual'; // someone already reached out by hand: do not double-contact
+    else if (hasEmail) {
+      if (!basis && st.config.import_basis) basis = `${st.config.import_basis} (applied ${new Date().toISOString().slice(0, 10)})`;
+      status = basis ? 'ready' : 'needs_basis';
+    } else status = p.website ? 'new' : 'no_contact';
+    await q(`UPDATE sales_prospects SET auto_status=$2,outreach_permission_basis=$3,stage=CASE WHEN $2='ready' AND stage IN ('researching','new') THEN 'qualified' ELSE stage END,updated_at=now() WHERE id=$1`, [p.id, status, basis]);
+    if (status === 'ready') ready++;
+  }
+  return ready;
+}
+
+export const settingsMissing = c => [!c.sender_name && 'sender name', !c.postal_address && 'postal address', !/^\S+@\S+\.\S+$/.test(c.reply_to || '') && 'reply-to email'].filter(Boolean);
+/** Why autopilot can or cannot send at this moment. Shown to the operator so "nothing was sent" is never a mystery. */
+export function sendGate(st, sentToday, now = new Date()) {
+  const c = st.config, day = now.getUTCDay(), hour = now.getUTCHours();
+  if (!st.enabled) return { ok: false, reason: 'Autopilot is switched off.' };
+  if (!process.env.RESEND_API_KEY) return { ok: false, reason: 'Email sending is not configured on the server (RESEND_API_KEY).' };
+  const missing = settingsMissing(c); if (missing.length) return { ok: false, reason: `Sender details missing: ${missing.join(', ')}.` };
+  if (day === 0 || day === 6) return { ok: false, reason: 'Autopilot only sends on weekdays. It resumes Monday.' };
+  if (hour < c.send_hour_start || hour >= c.send_hour_end) return { ok: false, reason: `Outside the sending window (${String(c.send_hour_start).padStart(2, '0')}:00-${String(c.send_hour_end).padStart(2, '0')}:00 UTC).` };
+  if (sentToday >= c.daily_send_cap) return { ok: false, reason: `Daily cap of ${c.daily_send_cap} emails reached. It resumes tomorrow.` };
+  return { ok: true, reason: 'Ready to send.' };
+}
+
 let running = false;
-export async function runAcquisition({ force = false } = {}) {
+export async function runAcquisition({ force = false, now = new Date(), deps = {} } = {}) {
   if (running) return { skipped: 'already_running' };
   running = true;
   try {
     const wsId = await operatorWorkspaceId(); if (!wsId) return { skipped: 'no_operator_workspace' };
     const st = await getSettings(wsId);
     if (!st.enabled && !force) return { skipped: 'disabled' };
-    const out = { discovered: 0, ready: 0, sequenced: 0, sent: 0 };
-    try { out.discovered = await discoverTick(wsId, st); } catch (e) { out.discover_error = e.message; }
-    out.ready = await enrichTick(wsId, st);
+    const out = { discovered: 0, adopted: 0, ready: 0, sequenced: 0, sent: 0, notes: [] };
+    if (!process.env.RESEND_API_KEY) out.notes.push('RESEND_API_KEY is missing, so nothing can be sent.');
+    const missing = settingsMissing(st.config); if (missing.length) out.notes.push(`Sender details missing: ${missing.join(', ')}.`);
+    if (!process.env.GOOGLE_MAPS_API_KEY && !deps.searchPlaces) out.notes.push('Automatic discovery is off (no GOOGLE_MAPS_API_KEY). Imported prospects are still contacted.');
+    else if (!st.config.niches.length || !st.config.locations.length) out.notes.push('Add business types and locations to turn on automatic discovery.');
+    else { try { out.discovered = await discoverTick(wsId, st, deps); } catch (e) { out.notes.push(`Discovery failed: ${e.message}`); } }
+    out.adopted = await adoptTick(wsId, st);
+    out.ready = await enrichTick(wsId, st, 5, deps);
     out.sequenced = await sequenceTick(wsId, st);
-    out.sent = await sendTick(wsId, st);
-    await q('UPDATE acq_settings SET last_run_at=now() WHERE workspace_id=$1', [wsId]);
+    out.sent = await sendTick(wsId, st, now);
+    const sentToday = (await q(`SELECT count(*)::int AS n FROM sales_outreach_queue WHERE workspace_id=$1 AND status='sent' AND updated_at>=date_trunc('day', now() AT TIME ZONE 'utc')`, [wsId])).rows[0].n;
+    const gate = sendGate(st, sentToday, now); if (!gate.ok && out.sent === 0) out.notes.push(gate.reason);
+    await q('UPDATE acq_settings SET last_run_at=now(), last_summary=$2::jsonb WHERE workspace_id=$1', [wsId, JSON.stringify({ ...out, at: new Date().toISOString() })]);
     return out;
   } finally { running = false; }
+}
+
+export async function pipelineReport(wsId, st, now = new Date()) {
+  const by = Object.fromEntries((await q(`SELECT COALESCE(NULLIF(auto_status,''),'unprocessed') AS s,count(*)::int AS n FROM sales_prospects WHERE workspace_id=$1 AND outreach_opted_out_at IS NULL AND stage<>ALL($2) GROUP BY 1`, [wsId, STOP_STAGES])).rows.map(r => [r.s, r.n]));
+  const queue = (await q(`SELECT count(*) FILTER (WHERE status='scheduled' AND scheduled_at<=now())::int AS due_now, count(*) FILTER (WHERE status='scheduled' AND scheduled_at>now())::int AS later, count(*) FILTER (WHERE status='sent')::int AS sent_total FROM sales_outreach_queue WHERE workspace_id=$1 AND channel='email'`, [wsId])).rows[0];
+  const sentToday = (await q(`SELECT count(*)::int AS n FROM sales_outreach_queue WHERE workspace_id=$1 AND status='sent' AND updated_at>=date_trunc('day', now() AT TIME ZONE 'utc')`, [wsId])).rows[0].n;
+  const REASON = { needs_basis: 'No lawful-basis note. Add one on the prospect, or set a default under "Imported prospects" below.', no_contact: 'No email and no website, so there is nothing to contact.', no_email: 'No public email found on their website.', low_fit: 'Website scored below your minimum fit.', unreachable: 'Website could not be reached.', robots_blocked: 'Their robots.txt asks not to be crawled.', failed: 'Website review failed.', manual: 'Already contacted by hand, so autopilot leaves them alone.' };
+  const blocked = (await q(`SELECT id,company,auto_status FROM sales_prospects WHERE workspace_id=$1 AND outreach_opted_out_at IS NULL AND stage<>ALL($2) AND auto_status=ANY($3) ORDER BY updated_at DESC LIMIT 10`, [wsId, STOP_STAGES, Object.keys(REASON)])).rows.map(r => ({ id: r.id, company: r.company, reason: REASON[r.auto_status] }));
+  return { by_status: by, queue, sent_today: sentToday, gate: sendGate(st, sentToday, now), blocked };
 }
 
 // ---- Stop condition: a prospect who signs up is won, and all outreach to them stops ----
@@ -228,21 +277,44 @@ export function mountAcquisition(app, { auth, wrap, bad }) {
       count(*) FILTER (WHERE converted_user_id IS NOT NULL AND EXISTS (SELECT 1 FROM workspaces w JOIN message_logs m ON m.workspace_id=w.id AND m.status='sent' WHERE w.owner_user_id=converted_user_id))::int AS activated,
       count(*) FILTER (WHERE outreach_opted_out_at IS NOT NULL)::int AS opted_out
       FROM sales_prospects WHERE workspace_id=$1`, [wsId])).rows[0];
-    const sentToday = (await q(`SELECT count(*)::int AS n FROM sales_outreach_queue WHERE workspace_id=$1 AND status='sent' AND updated_at>=date_trunc('day', now() AT TIME ZONE 'utc')`, [wsId])).rows[0].n;
-    res.json({ ...st, stats: { ...s, sent_today: sentToday }, ready: { email: Boolean(process.env.RESEND_API_KEY), discovery: Boolean(process.env.GOOGLE_MAPS_API_KEY) } });
+    const report = await pipelineReport(wsId, st);
+    res.json({ ...st, stats: { ...s, sent_today: report.sent_today }, report, ready: { email: Boolean(process.env.RESEND_API_KEY), discovery: Boolean(process.env.GOOGLE_MAPS_API_KEY), cron: Boolean(process.env.CRON_SECRET) } });
   }));
   app.put('/api/acquisition/settings', auth, operatorOnly, wrap(async (req, res) => {
     const b = req.body || {}, list = v => (Array.isArray(v) ? v : String(v || '').split('\n')).map(x => String(x).trim()).filter(Boolean).slice(0, 20);
-    const n = (v, lo, hi, d) => Math.min(hi, Math.max(lo, Math.floor(Number(v)) || d));
+    const n = (v, lo, hi, d) => Math.min(hi, Math.max(lo, Number.isFinite(Math.floor(Number(v))) && v !== '' && v != null ? Math.floor(Number(v)) : d));
     const config = { niches: list(b.niches), locations: list(b.locations), daily_discover: n(b.daily_discover, 1, 50, 10), daily_send_cap: n(b.daily_send_cap, 1, 50, 15), min_fit: n(b.min_fit, 20, 95, 55),
+      send_hour_start: n(b.send_hour_start, 0, 23, 6), send_hour_end: n(b.send_hour_end, 1, 24, 15), import_basis: String(b.import_basis || '').trim().slice(0, 400),
       sender_name: String(b.sender_name || '').trim().slice(0, 80), postal_address: String(b.postal_address || '').trim().slice(0, 200), reply_to: String(b.reply_to || '').trim().toLowerCase().slice(0, 160) };
+    if (config.send_hour_end <= config.send_hour_start) return bad(res, 'The sending window must end after it starts.');
     const enabled = Boolean(b.enabled);
     if (enabled) {
-      const missing = [!config.sender_name && 'sender name', !config.postal_address && 'postal address', !/^\S+@\S+\.\S+$/.test(config.reply_to) && 'reply-to email', !config.niches.length && 'at least one niche', !config.locations.length && 'at least one location', !process.env.RESEND_API_KEY && 'RESEND_API_KEY on the server'].filter(Boolean);
+      const missing = [...settingsMissing(config), !process.env.RESEND_API_KEY && 'RESEND_API_KEY on the server'].filter(Boolean);
       if (missing.length) return bad(res, `Before the autopilot can run you need: ${missing.join(', ')}.`, 409);
     }
     await q(`INSERT INTO acq_settings(workspace_id,enabled,config) VALUES($1,$2,$3::jsonb) ON CONFLICT (workspace_id) DO UPDATE SET enabled=$2, config=acq_settings.config||$3::jsonb, updated_at=now()`, [req.workspaceId, enabled, JSON.stringify(config)]);
     res.json(await getSettings(req.workspaceId));
+  }));
+  // "Send now" for a step in the Sales Pipeline queue: the same compliant email (identity, address, unsubscribe) the autopilot sends.
+  app.post('/api/sales-outreach-queue/:id/send', auth, operatorOnly, wrap(async (req, res) => {
+    const st = await getSettings(req.workspaceId), c = st.config;
+    const missing = settingsMissing(c); if (missing.length) return bad(res, `Add your sender details in the Autopilot tab first: ${missing.join(', ')}.`, 409);
+    if (!process.env.RESEND_API_KEY) return bad(res, 'Email sending is not configured on the server (RESEND_API_KEY).', 501);
+    const claim = await q(`UPDATE sales_outreach_queue o SET status='sent',updated_at=now() FROM sales_prospects p
+      WHERE o.id=$1 AND o.workspace_id=$2 AND o.status='scheduled' AND o.channel='email' AND p.id=o.prospect_id AND p.outreach_opted_out_at IS NULL AND p.email<>'' AND COALESCE(p.outreach_permission_basis,'')<>''
+      RETURNING o.*,p.email AS to_email`, [req.params.id, req.workspaceId]);
+    const row = claim.rows[0];
+    if (!row) {
+      const d = (await q(`SELECT o.status,o.channel,p.email,p.outreach_opted_out_at,p.outreach_permission_basis AS basis FROM sales_outreach_queue o JOIN sales_prospects p ON p.id=o.prospect_id WHERE o.id=$1 AND o.workspace_id=$2`, [req.params.id, req.workspaceId])).rows[0];
+      const why = !d ? 'Scheduled outreach not found.' : d.status !== 'scheduled' ? 'This step is no longer scheduled.' : d.channel !== 'email' ? 'Only email steps can be sent from here.' : d.outreach_opted_out_at ? 'This prospect has opted out. Sending is blocked.' : !d.email ? 'This prospect has no email address.' : 'Record a lawful-basis note for this prospect first.';
+      return bad(res, why, d ? 409 : 404);
+    }
+    const m = renderEmail({ id: row.prospect_id }, row, c);
+    try { await sendMail(row.to_email, m.subject, m.html, m.text, { headers: m.headers, replyTo: c.reply_to }); }
+    catch (e) { await q(`UPDATE sales_outreach_queue SET status='scheduled',updated_at=now() WHERE id=$1`, [row.id]); return bad(res, `Email provider error: ${String(e.message).slice(0, 200)}`, 502); }
+    await q(`UPDATE sales_prospects SET stage=CASE WHEN stage IN ('researching','qualified') THEN 'contacted' ELSE stage END,last_contact_at=now(),updated_at=now() WHERE id=$1`, [row.prospect_id]);
+    await q(`INSERT INTO sales_prospect_activities(workspace_id,prospect_id,kind,body) VALUES($1,$2,'email',$3)`, [req.workspaceId, row.prospect_id, `Sent step ${row.step_no} from the pipeline: ${row.subject}`]);
+    res.json({ ok: true, sent_to: row.to_email });
   }));
   app.post('/api/acquisition/run', auth, operatorOnly, wrap(async (req, res) => res.json(await runAcquisition({ force: false }))));
 }
